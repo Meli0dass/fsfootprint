@@ -1,0 +1,6 @@
+/bin/
+/dist/
+/fsfootprint
+/PLAN.md
+*.test
+coverage.out

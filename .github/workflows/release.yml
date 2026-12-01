@@ -1,0 +1,84 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Verify tests
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+      - name: Build release artifacts
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          COMMIT="${GITHUB_SHA::12}"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            make build-linux ARCH="$arch" VERSION="$TAG" COMMIT="$COMMIT" BUILD_DATE="$DATE"
+            mv "dist/fsfootprint-linux-${arch}" "dist/fsfootprint-${TAG}-linux-${arch}"
+          done
+          (cd dist && sha256sum fsfootprint-${TAG}-linux-* > SHA256SUMS)
+      - name: Generate release notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cat > dist/RELEASE_NOTES.md <<EOF
+          ## What fsfootprint ${TAG} Solves
+
+          \`fsfootprint\` is a read-only Linux CLI and Go library that maps mounted \`ext4\` / \`XFS\` allocated space down through \`DM/LVM linear\` and \`MD RAID0/1/10 near\` stacks to leaf block devices—distinguishing primary data/unknown usage from mirror replicas and reporting both raw \`FS_IOC_GETFSMAP\` scan totals and \`df\`-aligned per-device usage.
+
+          **Built for**: Linux SREs, storage engineers, and infrastructure tooling developers who need accurate disk footprint attribution or Go SDK integration (\`github.com/Meli0dass/fsfootprint\`).
+
+          ## Quick Install & First Run (Linux \`amd64\` / \`arm64\`)
+
+          \`\`\`bash
+          VERSION=${TAG}
+          ARCH=amd64   # or arm64
+
+          curl -fsSLO "https://github.com/Meli0dass/fsfootprint/releases/download/\${VERSION}/fsfootprint-\${VERSION}-linux-\${ARCH}"
+          curl -fsSLO "https://github.com/Meli0dass/fsfootprint/releases/download/\${VERSION}/SHA256SUMS"
+          sha256sum -c --ignore-missing SHA256SUMS
+          sudo install -m 0755 "fsfootprint-\${VERSION}-linux-\${ARCH}" /usr/local/bin/fsfootprint
+
+          sudo fsfootprint /data
+          \`\`\`
+
+          - Passing a subdirectory analyzes the entire mounted filesystem containing it.
+          - For scripts and operators, use \`--json\` (\`schema_version: 1\`); human-readable default output uses IEC units (\`--bytes\` prints raw bytes).
+
+          ## Verification & Changelog
+
+          - [Verification Matrix](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/verification-matrix.md) (kernel loop-device integration tests with backing magic-byte oracles)
+          - [CI Workflows](https://github.com/${GITHUB_REPOSITORY}/actions/workflows/ci.yml)
+          - [Full Changelog](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CHANGELOG.md)
+          EOF
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/fsfootprint-${TAG}-linux-* dist/SHA256SUMS --clobber
+            gh release edit "$TAG" --title "$TAG" --notes-file dist/RELEASE_NOTES.md
+          else
+            gh release create "$TAG" dist/fsfootprint-${TAG}-linux-* dist/SHA256SUMS \
+              --title "$TAG" \
+              --notes-file dist/RELEASE_NOTES.md
+          fi

@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Format check
+        run: test -z "$(gofmt -l .)"
+      - name: Test
+        run: go test -race ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Build linux/amd64
+        run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/fsfootprint
+      - name: Build linux/arm64
+        run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/fsfootprint
+      - name: Compile integration tests
+        run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags integration -c -o /dev/null ./test/integration
+
+  integration:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install storage tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mdadm dmsetup xfsprogs e2fsprogs
+          sudo modprobe -a loop dm_mod raid0 raid1 raid10 || true
+      - name: Build and run strict loop integration tests
+        run: |
+          echo "commit=${GITHUB_SHA}"
+          uname -a
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -tags integration -c -o /tmp/integration.test ./test/integration
+          sudo FSFOOTPRINT_STRICT_INTEGRATION=1 /tmp/integration.test -test.v

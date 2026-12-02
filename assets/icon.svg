@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">fsfootprint</title>
+  <desc id="desc">A footprint made of allocation blocks, with a coral block representing a mirror copy.</desc>
+  <rect width="128" height="128" rx="30" fill="#153b32"/>
+  <g transform="rotate(17 64 64)">
+    <rect x="48" y="20" width="38" height="20" rx="8" fill="#d2f779"/>
+    <path d="M48 46H83V60C83 73 74 79 59 79H44V57Q44 46 48 46Z" fill="#d2f779"/>
+    <rect x="40" y="85" width="27" height="20" rx="8" fill="#d2f779"/>
+    <rect x="23" y="46" width="15" height="15" rx="5" fill="#ff926f"/>
+  </g>
+</svg>

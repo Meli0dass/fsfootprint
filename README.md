@@ -2,10 +2,10 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
-    <img alt="fsfootprint" src="assets/logo.svg" width="440">
+    <img alt="fsfootprint" src="assets/logo.svg" width="480">
   </picture>
 
-  <p><strong>See how filesystem usage maps to underlying disks, including RAID mirror overhead.</strong></p>
+  <p><strong>See the disks behind your filesystem.</strong></p>
 
   <p>
     <a href="https://github.com/Meli0dass/fsfootprint/actions/workflows/ci.yml"><img src="https://github.com/Meli0dass/fsfootprint/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -18,11 +18,32 @@
   <p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
 </div>
 
-> **Where does `/mnt/data`'s used space actually land on physical disks—and how much goes to RAID mirrors?**
+One mountpoint can hide several devices, logical volumes, and RAID mirrors. `fsfootprint` follows a mounted filesystem's allocated space through that stack and reports **which leaf devices carry it, and how much the mirrors add**.
+
+![An illustrative LVM and RAID1 stack: 100 GiB of filesystem usage maps to 70, 70, and 30 GiB on three leaf devices, totaling 170 GiB including the mirror.](assets/usage-map.svg)
+
+*Illustrative values, not a captured scan. Here, 70 GiB of the filesystem's usage maps through a two-member mirror and 30 GiB maps directly: the total is 170 GiB. These are `df`-aligned attributions; MD metadata is excluded.*
+
+## When would I use this?
+
+| Your situation | What to run | What the result tells you |
+| :--- | :--- | :--- |
+| **You extended an LVM volume onto another PV.** How much of this filesystem's allocated space is on each backing device now? | `sudo fsfootprint -v --show-topology /data` | Per-device allocation before and after `df` alignment, plus the linear/RAID mapping. Use it to inspect the distribution after expansion. |
+| **You need to explain the capacity cost of a layered storage stack.** Which portion is mirrored, and where are the copies? | `sudo fsfootprint --show-topology /data` | Primary and mirror footprint, attributed to the leaf devices. Use it to document capacity overhead in a storage review. |
+| **You made XFS reflink clones.** Did the filesystem allocate another full set of data blocks? | Save `sudo fsfootprint --json /data` before and after your clone operation. | Compare `scanned_allocated_bytes` and per-device `raw_used_bytes`; shared physical intervals are counted once. Observe a quiet filesystem so unrelated writes do not obscure the comparison. |
+
+**How it fits your toolbox:** `df` reports filesystem usage; `lsblk` describes the device stack; `fsfootprint` attributes that usage through supported layers to individual backing devices. It inspects the current allocation—it does not rebalance a volume or measure I/O load, and its report is not a disk-removal safety check.
+
+**Try it on a mounted `ext4` or `XFS` filesystem backed by supported RAW, LVM linear, or MD RAID0/1/10-near layers:**
 
 ```bash
-sudo fsfootprint /mnt/data
+sudo fsfootprint -v --show-topology /data
 ```
+
+<details>
+<summary>Example terminal output and accounting notes</summary>
+
+The following illustrative output shows a simpler two-member RAID1. Run without `-v --show-topology` for this compact table:
 
 ```text
 Mountpoint:        /mnt/data (ext4 on /dev/md127)
@@ -41,9 +62,11 @@ Notes:
   - MD superblock and internal bitmap space are not included
 ```
 
-- **What just happened**: `fsfootprint` traced `/mnt/data` (`ext4` on `md127` RAID1) in read-only mode to its two leaf disks: `10.00 GiB` of filesystem usage consumes **`20.00 GiB` total physical footprint** (`10.00 GiB` primary + `10.00 GiB` mirror).
+- **How to read it**: `10.00 GiB` of filesystem usage is attributed to **`20.00 GiB` across the two leaf devices** (`10.00 GiB` primary + `10.00 GiB` mirror), using the `df`-aligned accounting basis.
 - **Why `UNKNOWN` appears**: `ext4` `FS_IOC_GETFSMAP` reports regular file extents without inode owners, so `fsfootprint` keeps them conservatively in `UNKNOWN` instead of guessing.
 - **Why `df-scaled` appears**: `df` and `GETFSMAP` count filesystem overhead differently; `fsfootprint` records both raw scanned bytes (`raw_used_bytes`) and `df`-normalized bytes (`used_bytes`).
+
+</details>
 
 ---
 

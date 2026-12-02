@@ -2,10 +2,10 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg">
-    <img alt="fsfootprint" src="assets/logo.svg" width="440">
+    <img alt="fsfootprint" src="assets/logo.svg" width="480">
   </picture>
 
-  <p><strong>Linux 文件系统到物理块设备的只读空间映射分析器（清晰呈现 RAID 镜像与多盘分摊）</strong></p>
+  <p><strong>看清文件系统背后的磁盘占用。</strong></p>
 
   <p>
     <a href="https://github.com/Meli0dass/fsfootprint/actions/workflows/ci.yml"><img src="https://github.com/Meli0dass/fsfootprint/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -18,11 +18,32 @@
   <p><a href="README.md">English</a> | <strong>简体中文</strong></p>
 </div>
 
-> **`/mnt/data` 的已用空间到底落到了哪些底层物理盘上？RAID 镜像额外占用了多少空间？**
+一个挂载点背后，可能藏着多块设备、逻辑卷和 RAID 镜像。`fsfootprint` 沿这些层向下追踪文件系统已分配的空间，回答：**用量落在哪些叶子设备上，镜像又增加了多少占用？**
+
+![LVM 与 RAID1 混合拓扑示意：文件系统已用 100 GiB，其中 70 GiB 落在双盘镜像上，30 GiB 直接映射，三个叶子设备合计分摊 170 GiB。](assets/usage-map.zh-CN.svg)
+
+*图中为示意数值，非实机扫描。本例中，70 GiB 的文件系统用量经过双盘镜像，30 GiB 直接映射，合计 170 GiB。数值采用 `df` 对齐后的分摊口径，不含 MD 元数据开销。*
+
+## 什么时候会用到它？
+
+| 你遇到的情况 | 怎么用 | 结果能帮助你判断什么 |
+| :--- | :--- | :--- |
+| **LVM 扩容到了另一块 PV。** 这个文件系统的已分配空间，现在分别落在哪些设备上？ | `sudo fsfootprint -v --show-topology /data` | 查看各设备调整前后的分配量和 linear/RAID 映射，核对扩容后的用量分布。 |
+| **需要解释复杂存储栈的容量成本。** 哪部分有镜像，副本落在哪里？ | `sudo fsfootprint --show-topology /data` | 将主副本和镜像占用归到叶子设备，为容量评估、存储方案评审提供当前分配情况。 |
+| **在 XFS 上做了 reflink 克隆。** 文件变多以后，是否又分配了一整份数据块？ | 克隆前后分别保存 `sudo fsfootprint --json /data` 的结果。 | 比较 `scanned_allocated_bytes` 与各设备的 `raw_used_bytes`；共享物理区间只计一次。对比时应减少其他写入，避免把无关变化算进来。 |
+
+**和现有工具怎样配合：** `df` 给出文件系统用量，`lsblk` 描述设备层级，`fsfootprint` 将用量沿支持的存储层分摊到具体底层设备。它反映当前空间分配，不执行均衡、不测量 I/O 负载，也不能凭这份报告判断磁盘可以安全移除。
+
+**从一个位于受支持 RAW、LVM linear 或 MD RAID0/1/10-near 层上的 `ext4` / `XFS` 挂载点开始：**
 
 ```bash
-sudo fsfootprint /mnt/data
+sudo fsfootprint -v --show-topology /data
 ```
+
+<details>
+<summary>展开查看终端示例与统计口径说明</summary>
+
+以下示例展示更简单的双盘 RAID1；不加 `-v --show-topology` 时，会输出这样的简洁表格：
 
 ```text
 Mountpoint:        /mnt/data (ext4 on /dev/md127)
@@ -41,9 +62,11 @@ Notes:
   - MD superblock and internal bitmap space are not included
 ```
 
-- **结论一眼可读**：`/mnt/data`（`md127` RAID1 上的 `ext4`）逻辑已用 `10.00 GiB`，实际占用底层物理盘共 **`20.00 GiB`**（主副本 `10.00 GiB` + 镜像副本 `10.00 GiB`）。
+- **怎样理解这个结果**：按 `df` 对齐口径，文件系统已用的 `10.00 GiB` 在两个叶子设备上合计分摊为 **`20.00 GiB`**（主副本 `10.00 GiB` + 镜像副本 `10.00 GiB`）。
 - **为什么有 `UNKNOWN` 列**：`ext4` 下 `FS_IOC_GETFSMAP` 不为普通文件返回 inode owner，工具保守归入 `UNKNOWN` 而不猜测归属。
 - **为什么有 `df-scaled`**：`df` 与 `GETFSMAP` 统计口径存在差异，工具同时保留原始扫描字节（`raw_used_bytes`）与对齐 `df` 后的分摊字节（`used_bytes`）。
+
+</details>
 
 ---
 

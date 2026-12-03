@@ -111,6 +111,7 @@ type DeviceUsage struct {
 	Device        DeviceID `json:"device"`
 	UsedBytes     uint64   `json:"used_bytes"`
 	RawUsedBytes  uint64   `json:"raw_used_bytes"`
+	SizeBytes     uint64   `json:"size_bytes"`
 	DataBytes     uint64   `json:"data_bytes"`
 	MetadataBytes uint64   `json:"metadata_bytes"`
 	MirrorBytes   uint64   `json:"mirror_bytes"`
@@ -120,23 +121,24 @@ type DeviceUsage struct {
 }
 
 type AnalysisResult struct {
-	SchemaVersion         int            `json:"schema_version"`
-	Mountpoint            string         `json:"mountpoint"`
-	FilesystemUsedBytes   uint64         `json:"filesystem_used_bytes"`
-	ScannedAllocatedBytes uint64         `json:"scanned_allocated_bytes"`
-	AccountingMode        string         `json:"accounting_mode"`
-	Filesystem            FilesystemInfo `json:"filesystem"`
-	LogicalAllocatedBytes uint64         `json:"logical_allocated_bytes"`
-	PhysicalDataBytes     uint64         `json:"physical_data_bytes"`
-	RedundancyBytes       uint64         `json:"redundancy_bytes"`
-	PhysicalTotalBytes    uint64         `json:"physical_total_bytes"`
-	Accuracy              string         `json:"accuracy"`
-	Warnings              []string       `json:"warnings,omitempty"`
-	Devices               []DeviceUsage  `json:"devices"`
-	Topology              []BlockDevice  `json:"topology,omitempty"`
-	TopologyEdges         []TopologyEdge `json:"topology_edges,omitempty"`
-	SourceExtents         []Extent       `json:"source_extents,omitempty"`
-	Target                string         `json:"-"`
+	SchemaVersion          int            `json:"schema_version"`
+	Mountpoint             string         `json:"mountpoint"`
+	FilesystemUsedBytes    uint64         `json:"filesystem_used_bytes"`
+	ScannedAllocatedBytes  uint64         `json:"scanned_allocated_bytes"`
+	AccountingMode         string         `json:"accounting_mode"`
+	Filesystem             FilesystemInfo `json:"filesystem"`
+	LogicalAllocatedBytes  uint64         `json:"logical_allocated_bytes"`
+	PhysicalDataBytes      uint64         `json:"physical_data_bytes"`
+	RedundancyBytes        uint64         `json:"redundancy_bytes"`
+	PhysicalFootprintBytes uint64         `json:"physical_footprint_bytes"`
+	PhysicalCapacityBytes  uint64         `json:"physical_capacity_bytes"`
+	Accuracy               string         `json:"accuracy"`
+	Warnings               []string       `json:"warnings,omitempty"`
+	Devices                []DeviceUsage  `json:"devices"`
+	Topology               []BlockDevice  `json:"topology,omitempty"`
+	TopologyEdges          []TopologyEdge `json:"topology_edges,omitempty"`
+	SourceExtents          []Extent       `json:"source_extents,omitempty"`
+	Target                 string         `json:"-"`
 }
 
 // TopologyEdge records byte-granular usage flowing along one directed parent->child

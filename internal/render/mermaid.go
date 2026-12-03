@@ -51,9 +51,16 @@ func Mermaid(w io.Writer, result model.AnalysisResult, opts MermaidOptions) erro
 			dev = model.BlockDevice{ID: devID, Type: model.DeviceRaw}
 		}
 		className := mermaidNodeClass(devID, g, result.Filesystem.Device)
+		var leafSize uint64
+		if len(g.outEdges[devID]) == 0 {
+			leafSize = dev.SizeBytes
+			if leafSize == 0 {
+				leafSize = g.usageByID[devID].SizeBytes
+			}
+		}
 		label := fmt.Sprintf("%s<br/>(%s)",
 			escapeMermaid(deviceDisplayName(dev, devID)),
-			escapeMermaid(deviceRoleTag(dev, devID, opts.Verbose)),
+			escapeMermaid(deviceTagWithSize(dev, devID, opts.Verbose, opts.RawBytes, leafSize)),
 		)
 		if _, err := fmt.Fprintf(w, "  %s[\"%s\"]:::%s\n", nodeIDs[devID], label, className); err != nil {
 			return err
@@ -80,7 +87,7 @@ func Mermaid(w io.Writer, result model.AnalysisResult, opts MermaidOptions) erro
 			continue
 		}
 		isLeaf := len(g.outEdges[e.To]) == 0
-		edgeLabel := formatEdgeMetrics(e, opts.RawBytes, opts.Verbose, isLeaf, result.PhysicalTotalBytes)
+		edgeLabel := formatEdgeMetrics(e, opts.RawBytes, opts.Verbose, isLeaf, result.PhysicalFootprintBytes)
 		arrow := "-->"
 		if e.UsedBytes == 0 && e.RawUsedBytes == 0 {
 			arrow = "-.->"
@@ -106,17 +113,22 @@ func Mermaid(w io.Writer, result model.AnalysisResult, opts MermaidOptions) erro
 }
 
 func writeMermaidComments(w io.Writer, result model.AnalysisResult, totalMirror, totalParity uint64, rawBytes bool) error {
+	capText := "n/a"
+	if result.PhysicalCapacityBytes > 0 {
+		capText = FormatBytes(result.PhysicalCapacityBytes, rawBytes)
+	}
 	lines := []string{
 		"%% fsfootprint topology usage map",
 		"%% " + fmt.Sprintf("mountpoint: %s (%s on %s)", sanitizeComment(result.Mountpoint), sanitizeComment(result.Filesystem.Type), sanitizeComment(result.Filesystem.Source)),
 		"%% " + fmt.Sprintf("%s | accuracy: %s", sanitizeComment(AccountingSummary(result)), sanitizeComment(result.Accuracy)),
-		"%% " + fmt.Sprintf("totals: fs_used=%s, scanned=%s, physical_total=%s (primary=%s, mirror=%s, parity=%s)",
+		"%% " + fmt.Sprintf("totals: fs_used=%s, scanned=%s, physical_footprint=%s (primary=%s, mirror=%s, parity=%s), backing_capacity=%s",
 			FormatBytes(result.FilesystemUsedBytes, rawBytes),
 			FormatBytes(result.ScannedAllocatedBytes, rawBytes),
-			FormatBytes(result.PhysicalTotalBytes, rawBytes),
+			FormatBytes(result.PhysicalFootprintBytes, rawBytes),
 			FormatBytes(result.PhysicalDataBytes, rawBytes),
 			FormatBytes(totalMirror, rawBytes),
 			FormatBytes(totalParity, rawBytes),
+			capText,
 		),
 	}
 	for _, warn := range result.Warnings {

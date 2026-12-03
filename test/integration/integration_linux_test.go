@@ -53,9 +53,15 @@ func assertAccountingFields(t *testing.T, res model.AnalysisResult) {
 	if res.AccountingMode != "unscaled" && res.AccountingMode != "df-scaled" {
 		t.Fatalf("unexpected AccountingMode %q", res.AccountingMode)
 	}
+	if res.PhysicalCapacityBytes == 0 {
+		t.Fatalf("expected positive PhysicalCapacityBytes, got %#v", res)
+	}
 	for _, d := range res.Devices {
 		if d.RawUsedBytes == 0 {
 			t.Fatalf("expected positive RawUsedBytes on %s: %#v", d.Device, d)
+		}
+		if d.SizeBytes == 0 {
+			t.Fatalf("expected positive SizeBytes on %s: %#v", d.Device, d)
 		}
 	}
 }
@@ -511,7 +517,7 @@ func TestIntegrationMDRAID1WithOracle(t *testing.T) {
 	if len(res.Devices) != 2 || res.Devices[0].UsedBytes != dfUsed || res.Devices[1].UsedBytes != dfUsed {
 		t.Fatalf("expected both RAID1 members == dfUsed (%d), got %#v", dfUsed, res.Devices)
 	}
-	if res.RedundancyBytes != dfUsed || res.PhysicalTotalBytes != 2*dfUsed {
+	if res.RedundancyBytes != dfUsed || res.PhysicalFootprintBytes != 2*dfUsed {
 		t.Fatalf("unexpected RAID1 redundancy summary: %#v", res)
 	}
 	assertAccountingFields(t, res)
@@ -549,7 +555,7 @@ func TestIntegrationMDRAID10Near3And4DisksWithOracle(t *testing.T) {
 			} else {
 				diff = dfUsed - diff
 			}
-			if res.FilesystemUsedBytes != dfUsed || res.PhysicalTotalBytes != 2*dfUsed || diff > uint64(len(res.Devices)) {
+			if res.FilesystemUsedBytes != dfUsed || res.PhysicalFootprintBytes != 2*dfUsed || diff > uint64(len(res.Devices)) {
 				t.Fatalf("unexpected RAID10 n2 accounting (df=%d): %#v", dfUsed, res)
 			}
 			assertAccountingFields(t, res)
@@ -655,8 +661,11 @@ func TestIntegrationMixedDMOverRAID1AndRawWithIdlePV(t *testing.T) {
 		t.Fatal(err)
 	}
 	dfUsed := statfsUsedBytes(t, mp)
-	if (res.Accuracy != "full" && res.Accuracy != "best-effort") || res.FilesystemUsedBytes != dfUsed || res.PhysicalTotalBytes != dfUsed+res.RedundancyBytes || sumDeviceUsed(res.Devices) != res.PhysicalTotalBytes {
+	if (res.Accuracy != "full" && res.Accuracy != "best-effort") || res.FilesystemUsedBytes != dfUsed || res.PhysicalFootprintBytes != dfUsed+res.RedundancyBytes || sumDeviceUsed(res.Devices) != res.PhysicalFootprintBytes {
 		t.Fatalf("unexpected mixed stack summary (df=%d): %#v", dfUsed, res)
+	}
+	if res.PhysicalCapacityBytes != 256<<20 {
+		t.Fatalf("PhysicalCapacityBytes = %d, want %d (4x64MiB including idle loop)", res.PhysicalCapacityBytes, uint64(256<<20))
 	}
 	assertAccountingFields(t, res)
 	assertTopologyEdges(t, res)
@@ -703,7 +712,7 @@ func TestIntegrationMixedDMOverRAID1AndRawWithIdlePV(t *testing.T) {
 	if err := render.Tree(&treeBuf, res, render.TreeOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(treeBuf.String(), "0 B (unallocated, 0.0% of phys)") {
+	if !strings.Contains(treeBuf.String(), "0 B (unallocated, 0.0% of footprint)") {
 		t.Fatalf("expected idle PV line in live Tree output:\n%s", treeBuf.String())
 	}
 	if err := render.Mermaid(&mmdBuf, res, render.MermaidOptions{}); err != nil {

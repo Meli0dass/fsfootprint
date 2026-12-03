@@ -17,21 +17,22 @@ import (
 
 func TestJSONContractIncrementalExtension(t *testing.T) {
 	result := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            "/data",
-		FilesystemUsedBytes:   16384,
-		ScannedAllocatedBytes: 16384,
-		AccountingMode:        "unscaled",
-		Filesystem:            model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/cclinux-data", Device: "253:0"},
-		LogicalAllocatedBytes: 16384,
-		PhysicalDataBytes:     16384,
-		RedundancyBytes:       16384,
-		PhysicalTotalBytes:    32768,
-		Accuracy:              "full",
-		Warnings:              []string{"w1"},
+		SchemaVersion:          1,
+		Mountpoint:             "/data",
+		FilesystemUsedBytes:    16384,
+		ScannedAllocatedBytes:  16384,
+		AccountingMode:         "unscaled",
+		Filesystem:             model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/cclinux-data", Device: "253:0"},
+		LogicalAllocatedBytes:  16384,
+		PhysicalDataBytes:      16384,
+		RedundancyBytes:        16384,
+		PhysicalFootprintBytes: 32768,
+		PhysicalCapacityBytes:  2 << 30,
+		Accuracy:               "full",
+		Warnings:               []string{"w1"},
 		Devices: []model.DeviceUsage{
-			{Device: "/dev/sda", UsedBytes: 16384, RawUsedBytes: 16384, DataBytes: 16384},
-			{Device: "/dev/sdb", UsedBytes: 16384, RawUsedBytes: 16384, MirrorBytes: 16384},
+			{Device: "/dev/sda", UsedBytes: 16384, RawUsedBytes: 16384, SizeBytes: 1 << 30, DataBytes: 16384},
+			{Device: "/dev/sdb", UsedBytes: 16384, RawUsedBytes: 16384, SizeBytes: 1 << 30, MirrorBytes: 16384},
 		},
 	}
 	raw, err := json.Marshal(result)
@@ -46,7 +47,7 @@ func TestJSONContractIncrementalExtension(t *testing.T) {
 		"schema_version", "mountpoint", "filesystem_used_bytes",
 		"scanned_allocated_bytes", "accounting_mode", "filesystem",
 		"logical_allocated_bytes", "physical_data_bytes", "redundancy_bytes",
-		"physical_total_bytes", "accuracy", "warnings", "devices",
+		"physical_footprint_bytes", "physical_capacity_bytes", "accuracy", "warnings", "devices",
 	} {
 		if _, ok := decoded[key]; !ok {
 			t.Fatalf("missing JSON key %q in %s", key, string(raw))
@@ -74,37 +75,39 @@ func TestFormatBytes(t *testing.T) {
 
 func TestRenderTextDefaultHumanReadableWithUnknownAndMirror(t *testing.T) {
 	result := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            "/mnt/raid1",
-		FilesystemUsedBytes:   1 << 30,
-		ScannedAllocatedBytes: 1200 << 20,
-		AccountingMode:        "df-scaled",
-		Filesystem:            model.FilesystemInfo{Mountpoint: "/mnt/raid1", Type: "ext4", Source: "/dev/md127", Device: "9:127"},
-		LogicalAllocatedBytes: 1 << 30,
-		PhysicalDataBytes:     1 << 30,
-		RedundancyBytes:       1 << 30,
-		PhysicalTotalBytes:    2 << 30,
-		Accuracy:              "full",
+		SchemaVersion:          1,
+		Mountpoint:             "/mnt/raid1",
+		FilesystemUsedBytes:    1 << 30,
+		ScannedAllocatedBytes:  1200 << 20,
+		AccountingMode:         "df-scaled",
+		Filesystem:             model.FilesystemInfo{Mountpoint: "/mnt/raid1", Type: "ext4", Source: "/dev/md127", Device: "9:127"},
+		LogicalAllocatedBytes:  1 << 30,
+		PhysicalDataBytes:      1 << 30,
+		RedundancyBytes:        1 << 30,
+		PhysicalFootprintBytes: 2 << 30,
+		PhysicalCapacityBytes:  20 << 30,
+		Accuracy:               "full",
 		Warnings: []string{
 			"filesystem allocated extents mapped through read-only block topology",
 			"MD superblock and internal bitmap space are not included",
 		},
 		Devices: []model.DeviceUsage{
-			{Device: "/dev/sde", UsedBytes: 1 << 30, RawUsedBytes: 1200 << 20, MetadataBytes: 64 << 20, UnknownBytes: 960 << 20},
-			{Device: "/dev/sdg", UsedBytes: 1 << 30, RawUsedBytes: 1200 << 20, MirrorBytes: 1 << 30},
+			{Device: "/dev/sde", UsedBytes: 1 << 30, RawUsedBytes: 1200 << 20, SizeBytes: 10 << 30, MetadataBytes: 64 << 20, UnknownBytes: 960 << 20},
+			{Device: "/dev/sdg", UsedBytes: 1 << 30, RawUsedBytes: 1200 << 20, SizeBytes: 10 << 30, MirrorBytes: 1 << 30},
 		},
 	}
 	var buf bytes.Buffer
 	renderText(&buf, result, false, false, false, false)
 	out := buf.String()
 	for _, want := range []string{
-		"Mountpoint:        /mnt/raid1 (ext4 on /dev/md127)",
-		"Filesystem used:   1.00 GiB (df -B1)",
-		"Scanned allocated: 1.17 GiB (accounting: df-scaled, ~0.85x)",
-		"Physical total:    2.00 GiB (primary: 1.00 GiB, mirror: 1.00 GiB)",
-		"Accuracy:          full",
-		"DEVICE", "USED", "DATA+META", "UNKNOWN", "MIRROR", "% OF PHYS",
-		"/dev/sde", "64.00 MiB", "960.00 MiB", "50.0%",
+		"Mountpoint:         /mnt/raid1 (ext4 on /dev/md127)",
+		"Filesystem used:    1.00 GiB (df -B1)",
+		"Scanned allocated:  1.17 GiB (accounting: df-scaled, ~0.85x)",
+		"Physical footprint: 2.00 GiB (primary: 1.00 GiB, mirror: 1.00 GiB)",
+		"Backing capacity:   20.00 GiB",
+		"Accuracy:           full",
+		"DEVICE", "USED", "DEV_SIZE", "DATA+META", "UNKNOWN", "MIRROR", "FOOTPRINT%",
+		"/dev/sde", "10.00 GiB", "64.00 MiB", "960.00 MiB", "50.0%",
 		"/dev/sdg", "1.00 GiB", "Notes:",
 		"MD superblock and internal bitmap space are not included",
 	} {
@@ -119,17 +122,18 @@ func TestRenderTextDefaultHumanReadableWithUnknownAndMirror(t *testing.T) {
 
 func TestRenderTextVerboseBytesAndDMTopology(t *testing.T) {
 	result := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            "/data",
-		FilesystemUsedBytes:   8192,
-		ScannedAllocatedBytes: 8192,
-		AccountingMode:        "unscaled",
-		Filesystem:            model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/cclinux-data", Device: "253:0"},
-		LogicalAllocatedBytes: 8192,
-		PhysicalDataBytes:     8192,
-		PhysicalTotalBytes:    8192,
-		Accuracy:              "full",
-		Warnings:              []string{"filesystem allocated extents mapped through read-only block topology"},
+		SchemaVersion:          1,
+		Mountpoint:             "/data",
+		FilesystemUsedBytes:    8192,
+		ScannedAllocatedBytes:  8192,
+		AccountingMode:         "unscaled",
+		Filesystem:             model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/cclinux-data", Device: "253:0"},
+		LogicalAllocatedBytes:  8192,
+		PhysicalDataBytes:      8192,
+		PhysicalFootprintBytes: 8192,
+		PhysicalCapacityBytes:  1 << 30,
+		Accuracy:               "full",
+		Warnings:               []string{"filesystem allocated extents mapped through read-only block topology"},
 		Topology: []model.BlockDevice{
 			{
 				ID: "253:0", Name: "dm-0", Type: model.DeviceDM, SizeBytes: 1 << 30, Children: []model.DeviceID{"8:8"},
@@ -141,19 +145,23 @@ func TestRenderTextVerboseBytesAndDMTopology(t *testing.T) {
 				},
 			},
 		},
-		Devices: []model.DeviceUsage{{Device: "/dev/sda8", UsedBytes: 8192, RawUsedBytes: 8192, UnknownBytes: 8192}},
+		Devices: []model.DeviceUsage{{Device: "/dev/sda8", UsedBytes: 8192, RawUsedBytes: 8192, SizeBytes: 1 << 30, UnknownBytes: 8192}},
 	}
 	var buf bytes.Buffer
 	renderText(&buf, result, true, false, true, true)
 	out := buf.String()
 	for _, want := range []string{
-		"Mountpoint:        /data (xfs on /dev/mapper/cclinux-data, device=253:0)",
-		"Filesystem used:   8192 B (df -B1)",
-		"Scanned allocated: 8192 B (accounting: unscaled)",
+		"Mountpoint:         /data (xfs on /dev/mapper/cclinux-data, device=253:0)",
+		"Filesystem used:    8192 B (df -B1)",
+		"Scanned allocated:  8192 B (accounting: unscaled)",
+		"Physical footprint: 8192 B (primary: 8192 B, mirror: 0 B)",
+		"Backing capacity:   1073741824 B",
 		"RAW_USED",
+		"DEV_SIZE",
+		"FOOTPRINT%",
 		"dm name=cclinux-data suspended=false segments=1",
 		"segment target=linear start=0 B length=1073741824 B device=8:8 device_start=1048576 B",
-		"/dev/sda8", "100.0%",
+		"/dev/sda8", "1073741824 B", "100.0%",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in verbose --bytes output:\n%s", want, out)
@@ -172,28 +180,29 @@ func TestFormatAnalyzeErrorHints(t *testing.T) {
 
 func sampleCLIResult(includeTopo bool) model.AnalysisResult {
 	res := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            "/data",
-		FilesystemUsedBytes:   8192,
-		ScannedAllocatedBytes: 8192,
-		AccountingMode:        "unscaled",
-		Filesystem:            model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/vg-lv", Device: "253:0"},
-		LogicalAllocatedBytes: 8192,
-		PhysicalDataBytes:     8192,
-		RedundancyBytes:       8192,
-		PhysicalTotalBytes:    16384,
-		Accuracy:              "full",
+		SchemaVersion:          1,
+		Mountpoint:             "/data",
+		FilesystemUsedBytes:    8192,
+		ScannedAllocatedBytes:  8192,
+		AccountingMode:         "unscaled",
+		Filesystem:             model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/vg-lv", Device: "253:0"},
+		LogicalAllocatedBytes:  8192,
+		PhysicalDataBytes:      8192,
+		RedundancyBytes:        8192,
+		PhysicalFootprintBytes: 16384,
+		PhysicalCapacityBytes:  2 << 30,
+		Accuracy:               "full",
 		Devices: []model.DeviceUsage{
-			{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 8192, DataBytes: 8192},
-			{Device: "/dev/sdb", UsedBytes: 8192, RawUsedBytes: 8192, MirrorBytes: 8192},
+			{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 8192, SizeBytes: 1 << 30, DataBytes: 8192},
+			{Device: "/dev/sdb", UsedBytes: 8192, RawUsedBytes: 8192, SizeBytes: 1 << 30, MirrorBytes: 8192},
 		},
 	}
 	if includeTopo {
 		res.Topology = []model.BlockDevice{
 			{ID: "253:0", Type: model.DeviceDM, DM: &model.DMInfo{Name: "vg-lv", Segments: []model.DMSegment{{Device: "9:1"}}}},
 			{ID: "9:1", Path: "/dev/md1", Type: model.DeviceMD, MD: &model.MDInfo{Level: "raid1", Members: []model.MDMember{{Device: "8:0", Slot: 0}, {Device: "8:16", Slot: 1}}}},
-			{ID: "8:0", Path: "/dev/sda", Type: model.DeviceRaw},
-			{ID: "8:16", Path: "/dev/sdb", Type: model.DeviceRaw},
+			{ID: "8:0", Path: "/dev/sda", Type: model.DeviceRaw, SizeBytes: 1 << 30},
+			{ID: "8:16", Path: "/dev/sdb", Type: model.DeviceRaw, SizeBytes: 1 << 30},
 		}
 		res.TopologyEdges = []model.TopologyEdge{
 			{From: "253:0", To: "9:1", UsedBytes: 8192, RawUsedBytes: 8192, DataBytes: 8192},
@@ -302,5 +311,31 @@ func TestRunFormatsAndFlags(t *testing.T) {
 	}
 	if !strings.Contains(string(written), "<svg ") {
 		t.Fatalf("expected svg written to %s, got %q", outFile, string(written))
+	}
+}
+
+func TestRunHelpFlag(t *testing.T) {
+	stub := func(context.Context, string, analyzer.Options) (model.AnalysisResult, error) {
+		t.Fatal("analyzeFn must not be called for --help")
+		return model.AnalysisResult{}, nil
+	}
+	for _, flagArg := range []string{"--help", "-h"} {
+		var out, errBuf bytes.Buffer
+		code := run([]string{flagArg}, &out, &errBuf, stub)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("%s: got code=%d stderr=%q", flagArg, code, errBuf.String())
+		}
+		helpText := out.String()
+		for _, want := range []string{
+			"Physical footprint",
+			"Backing capacity",
+			"DEV_SIZE",
+			"FOOTPRINT%",
+			"man fsfootprint",
+		} {
+			if !strings.Contains(helpText, want) {
+				t.Fatalf("%s missing %q in help text:\n%s", flagArg, want, helpText)
+			}
+		}
 	}
 }

@@ -4,6 +4,7 @@ BIN_DIR       := bin
 DIST_DIR      := dist
 PREFIX        ?= /usr/local
 BINDIR        ?= $(PREFIX)/bin
+MANDIR        ?= $(PREFIX)/share/man
 GO            ?= go
 GOFMT         ?= gofmt
 DLV           ?= dlv
@@ -85,6 +86,8 @@ ifdef USE_CMD
 else
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 0755 "$(BIN_DIR)/$(BINARY)$(EXE)" "$(DESTDIR)$(BINDIR)/$(BINARY)$(EXE)"
+	install -d "$(DESTDIR)$(MANDIR)/man1"
+	install -m 0644 "man/fsfootprint.1" "$(DESTDIR)$(MANDIR)/man1/fsfootprint.1"
 endif
 
 uninstall:
@@ -92,7 +95,7 @@ ifdef USE_CMD
 	@echo make uninstall targets Linux hosts.
 	@exit /b 1
 else
-	rm -f "$(DESTDIR)$(BINDIR)/$(BINARY)$(EXE)"
+	rm -f "$(DESTDIR)$(BINDIR)/$(BINARY)$(EXE)" "$(DESTDIR)$(MANDIR)/man1/fsfootprint.1"
 endif
 
 run:

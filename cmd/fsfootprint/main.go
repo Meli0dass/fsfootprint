@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -33,7 +34,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer, analyzeFn analyzeFunc) int {
 	fs := flag.NewFlagSet("fsfootprint", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 
 	format := fs.String("format", "table", "output format: table, tree, json, mermaid, svg")
 	jsonOutput := fs.Bool("json", false, "output result as JSON (alias for --format json)")
@@ -43,12 +44,15 @@ func run(args []string, stdout, stderr io.Writer, analyzeFn analyzeFunc) int {
 	showTopology := fs.Bool("show-topology", false, "include discovered block device topology")
 	verbose := fs.Bool("v", false, "verbose output (include pre-alignment RAW_USED/raw bytes and device IDs)")
 	showVersion := fs.Bool("version", false, "print version information and exit")
-	fs.Usage = func() {
-		fmt.Fprintln(stderr, usageLine)
-		fs.PrintDefaults()
-	}
+	fs.Usage = func() {}
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			writeHelp(stdout)
+			return 0
+		}
+		fmt.Fprintln(stderr, err)
+		fmt.Fprintln(stderr, usageLine)
 		return 2
 	}
 	if *showVersion {
@@ -140,6 +144,63 @@ func formatAnalyzeError(err error) string {
 	}
 }
 
+func writeHelp(w io.Writer) {
+	fmt.Fprintln(w, `fsfootprint - map Linux filesystem used space to underlying physical block devices
+
+USAGE
+  fsfootprint [OPTIONS] <mountpoint|path|block-device>
+
+DESCRIPTION
+  fsfootprint performs read-only extent scanning (FS_IOC_GETFSMAP) and traces
+  ext4/XFS allocations down through DM/LVM linear and MD RAID0/1/10 (near) layers
+  to leaf block devices. Passing a subdirectory analyzes the entire mounted
+  filesystem containing it. Unsupported layers (dm-crypt, dm-thin, LVM striped,
+  RAID4/5/6, RAID10 far/offset) fail closed with an explicit error.
+
+OPTIONS
+  --format <fmt>   Output format: table (default), tree, json, mermaid, svg
+  --output <path>  Write output to file path instead of stdout
+  --json           Output result as JSON (alias for --format json)
+  --bytes          Print raw byte counts (<n> B) instead of IEC units (non-JSON)
+  --show-topology  Include discovered MD/DM topology and topology_edges in output
+  --show-extents   Include scanned filesystem extents in output
+  -v               Include pre-alignment RAW_USED/raw bytes and device IDs
+  --version        Print version information and exit
+  -h, --help       Show this help text and exit
+
+OUTPUT FIELDS
+  Summary lines (table / tree):
+    Filesystem used     statfs (blocks - bfree), matching df -B1 Used
+    Scanned allocated   Union of non-free extents from FS_IOC_GETFSMAP; shows
+                        accounting mode (unscaled or df-scaled ~Nx)
+    Physical footprint  Sum of allocated bytes across all leaf disks, including
+                        RAID mirror/parity overhead (primary + mirror/parity).
+                        This is space consumed by the filesystem, NOT disk size.
+    Backing capacity    Sum of total block sizes of all discovered leaf disks
+                        (including 0 B unallocated PVs/members)
+    Accuracy            full when topology is clean/idle; best-effort otherwise
+
+  Table columns:
+    DEVICE      Leaf block device path
+    USED        df-aligned bytes consumed on this device (sum = Physical footprint)
+    RAW_USED    Pre-alignment mapped bytes from GETFSMAP (-v only)
+    DEV_SIZE    Total capacity of this leaf block device or partition
+    DATA+META   Allocated file data + filesystem metadata bytes on this device
+    UNKNOWN     Unclassified allocated bytes (e.g. ext4 shared primary usage)
+    MIRROR      Mirror replica bytes consumed on this device
+    FOOTPRINT%  USED / Physical footprint * 100% (share of total footprint)
+
+EXAMPLES
+  sudo fsfootprint /data
+  sudo fsfootprint --format tree /data
+  sudo fsfootprint --format svg /data --output topology.svg
+  sudo fsfootprint -v --bytes /data
+  sudo fsfootprint --json --show-topology /data
+
+SEE ALSO
+  man fsfootprint(1), df(1), lsblk(8), dmsetup(8), mdadm(8)`)
+}
+
 func formatBytes(n uint64, rawBytes bool) string {
 	return render.FormatBytes(n, rawBytes)
 }
@@ -182,29 +243,32 @@ func renderText(w io.Writer, result model.AnalysisResult, showTopology, showExte
 	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	if verbose {
-		fmt.Fprintln(tw, "DEVICE\tUSED\tRAW_USED\tDATA+META\tUNKNOWN\tMIRROR\t% OF PHYS")
+		fmt.Fprintln(tw, "DEVICE\tUSED\tRAW_USED\tDEV_SIZE\tDATA+META\tUNKNOWN\tMIRROR\tFOOTPRINT%")
 	} else {
-		fmt.Fprintln(tw, "DEVICE\tUSED\tDATA+META\tUNKNOWN\tMIRROR\t% OF PHYS")
+		fmt.Fprintln(tw, "DEVICE\tUSED\tDEV_SIZE\tDATA+META\tUNKNOWN\tMIRROR\tFOOTPRINT%")
 	}
 	for _, u := range result.Devices {
-		pct := "0.0%"
-		if result.PhysicalTotalBytes > 0 {
-			pct = fmt.Sprintf("%.1f%%", float64(u.UsedBytes)*100.0/float64(result.PhysicalTotalBytes))
+		pct := render.FormatPercent(u.UsedBytes, result.PhysicalFootprintBytes)
+		devSize := "-"
+		if u.SizeBytes > 0 {
+			devSize = formatBytes(u.SizeBytes, rawBytes)
 		}
 		dataMeta := u.DataBytes + u.MetadataBytes
 		if verbose {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 				u.Device,
 				formatBytes(u.UsedBytes, rawBytes),
 				formatBytes(u.RawUsedBytes, rawBytes),
+				devSize,
 				formatBytes(dataMeta, rawBytes),
 				formatBytes(u.UnknownBytes, rawBytes),
 				formatBytes(u.MirrorBytes, rawBytes),
 				pct)
 		} else {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 				u.Device,
 				formatBytes(u.UsedBytes, rawBytes),
+				devSize,
 				formatBytes(dataMeta, rawBytes),
 				formatBytes(u.UnknownBytes, rawBytes),
 				formatBytes(u.MirrorBytes, rawBytes),

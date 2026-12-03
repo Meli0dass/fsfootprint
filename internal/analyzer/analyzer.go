@@ -104,13 +104,16 @@ func (a Analyzer) AnalyzeWithOptions(ctx context.Context, target string, options
 		return model.AnalysisResult{}, err
 	}
 	publicUsage := make([]model.DeviceUsage, 0, len(usage))
-	var physicalData, redundancy, physicalTotal uint64
+	var physicalData, redundancy, physicalFootprint uint64
 	for _, item := range usage {
 		physicalData += item.DataBytes + item.MetadataBytes + item.UnknownBytes
 		redundancy += item.MirrorBytes + item.ParityBytes
-		physicalTotal += item.TotalBytes
-		if device, ok := after.Device(item.Device); ok && device.Path != "" {
-			item.Device = model.DeviceID(device.Path)
+		physicalFootprint += item.TotalBytes
+		if device, ok := after.Device(item.Device); ok {
+			item.SizeBytes = device.SizeBytes
+			if device.Path != "" {
+				item.Device = model.DeviceID(device.Path)
+			}
 		}
 		item.UsedBytes = item.TotalBytes
 		publicUsage = append(publicUsage, item)
@@ -124,8 +127,12 @@ func (a Analyzer) AnalyzeWithOptions(ctx context.Context, target string, options
 	}
 	accuracy := "full"
 	topoList := topologyDevices(after)
+	var physicalCapacity uint64
 	var warnedSuperblock bool
 	for _, dev := range topoList {
+		if dev.Type == model.DeviceRaw {
+			physicalCapacity += dev.SizeBytes
+		}
 		if dev.DM != nil && dev.DM.Suspended {
 			accuracy = "best-effort"
 			warnings = append(warnings, fmt.Sprintf("DM device %s is suspended", dev.Name))
@@ -147,20 +154,21 @@ func (a Analyzer) AnalyzeWithOptions(ctx context.Context, target string, options
 		}
 	}
 	result := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            mount.MountPoint,
-		FilesystemUsedBytes:   filesystemUsed,
-		ScannedAllocatedBytes: scannedLogical,
-		AccountingMode:        accountingMode,
-		Filesystem:            model.FilesystemInfo{Mountpoint: mount.MountPoint, Type: mount.FSType, Source: mount.Source, Device: mount.Device},
-		Target:                target,
-		LogicalAllocatedBytes: filesystemUsed,
-		PhysicalDataBytes:     physicalData,
-		RedundancyBytes:       redundancy,
-		PhysicalTotalBytes:    physicalTotal,
-		Devices:               publicUsage,
-		Accuracy:              accuracy,
-		Warnings:              warnings,
+		SchemaVersion:          1,
+		Mountpoint:             mount.MountPoint,
+		FilesystemUsedBytes:    filesystemUsed,
+		ScannedAllocatedBytes:  scannedLogical,
+		AccountingMode:         accountingMode,
+		Filesystem:             model.FilesystemInfo{Mountpoint: mount.MountPoint, Type: mount.FSType, Source: mount.Source, Device: mount.Device},
+		Target:                 target,
+		LogicalAllocatedBytes:  filesystemUsed,
+		PhysicalDataBytes:      physicalData,
+		RedundancyBytes:        redundancy,
+		PhysicalFootprintBytes: physicalFootprint,
+		PhysicalCapacityBytes:  physicalCapacity,
+		Devices:                publicUsage,
+		Accuracy:               accuracy,
+		Warnings:               warnings,
 	}
 	if options.IncludeTopology {
 		result.Topology = topoList

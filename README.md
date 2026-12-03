@@ -46,15 +46,16 @@ sudo fsfootprint -v --show-topology /data
 The following illustrative output shows a simpler two-member RAID1. Run without `-v --show-topology` for this compact table:
 
 ```text
-Mountpoint:        /mnt/data (ext4 on /dev/md127)
-Filesystem used:   10.00 GiB (df -B1)
-Scanned allocated: 10.12 GiB (accounting: df-scaled, ~0.99x)
-Physical total:    20.00 GiB (primary: 10.00 GiB, mirror: 10.00 GiB)
-Accuracy:          full
+Mountpoint:         /mnt/data (ext4 on /dev/md127)
+Filesystem used:    10.00 GiB (df -B1)
+Scanned allocated:  10.12 GiB (accounting: df-scaled, ~0.99x)
+Physical footprint: 20.00 GiB (primary: 10.00 GiB, mirror: 10.00 GiB)
+Backing capacity:   100.00 GiB
+Accuracy:           full
 
-DEVICE    USED       DATA+META  UNKNOWN    MIRROR     % OF PHYS
-/dev/sde  10.00 GiB  64.00 MiB  9.94 GiB   0 B        50.0%
-/dev/sdg  10.00 GiB  0 B        0 B        10.00 GiB  50.0%
+DEVICE    USED       DEV_SIZE   DATA+META  UNKNOWN    MIRROR     FOOTPRINT%
+/dev/sde  10.00 GiB  50.00 GiB  64.00 MiB  9.94 GiB   0 B        50.0%
+/dev/sdg  10.00 GiB  50.00 GiB  0 B        0 B        10.00 GiB  50.0%
 
 Notes:
   - filesystem allocated extents mapped through read-only block topology
@@ -170,28 +171,32 @@ sudo fsfootprint --bytes /data               # Raw byte counts in table/tree/mer
 sudo fsfootprint --show-topology /data       # Include topology nodes and topology_edges
 sudo fsfootprint --show-extents /data        # Include scanned filesystem extents
 sudo fsfootprint --json /data                # Stable JSON contract (alias for --format json, schema_version: 1)
+sudo fsfootprint --help                      # Show detailed field glossary and examples
+man fsfootprint                              # View full manual page after `make install`
 ```
 
-- **`% OF PHYS` column / `of phys` suffix**: `used_bytes / physical_total_bytes × 100%` (denominator is total physical footprint across all leaf devices, not logical capacity and not `reflink` deduplication ratio).
+- **`FOOTPRINT%` column / `of footprint` suffix**: `used_bytes / physical_footprint_bytes × 100%` (denominator is total physical footprint across all leaf devices, not backing capacity and not `reflink` deduplication ratio).
+- **`DEV_SIZE` & `Backing capacity`**: Shows the sysfs block capacity of each leaf disk/partition and the sum across all discovered leaf devices (including `0 B` idle PVs).
 - **JSON `topology_edges`**: Returned when `--show-topology` (or `fsfootprint.WithTopology()` in Go) is passed; omitted (`omitempty`) by default to keep plain `--json` compact.
 
 <details>
 <summary>Example: <code>sudo fsfootprint --format tree /data</code> (mixed LVM over RAID1 + raw + idle PV)</summary>
 
 ```text
-Mountpoint:        /data (xfs on /dev/mapper/vg-data)
-Filesystem used:   100.00 GiB (df -B1)
-Scanned allocated: 100.00 GiB (accounting: unscaled)
-Physical total:    170.00 GiB (primary: 100.00 GiB, mirror: 70.00 GiB)
-Accuracy:          full
+Mountpoint:         /data (xfs on /dev/mapper/vg-data)
+Filesystem used:    100.00 GiB (df -B1)
+Scanned allocated:  100.00 GiB (accounting: unscaled)
+Physical footprint: 170.00 GiB (primary: 100.00 GiB, mirror: 70.00 GiB)
+Backing capacity:   400.00 GiB
+Accuracy:           full
 
-/data (xfs)  [100.00 GiB logical -> 170.00 GiB physical]
+/data (xfs)  [100.00 GiB logical -> 170.00 GiB physical footprint]
 └── /dev/mapper/vg-data (dm linear)
     ├── /dev/md1 (md raid1)  70.00 GiB (primary)
-    │   ├── /dev/sda (raw)  70.00 GiB (primary, 41.2% of phys)
-    │   └── /dev/sdb (raw)  70.00 GiB (mirror, 41.2% of phys)
-    ├── /dev/sdc (raw)  30.00 GiB (primary, 17.6% of phys)
-    └── /dev/sdd (raw)  0 B (unallocated, 0.0% of phys)
+    │   ├── /dev/sda (raw, 100.00 GiB)  70.00 GiB (primary, 41.2% of footprint)
+    │   └── /dev/sdb (raw, 100.00 GiB)  70.00 GiB (mirror, 41.2% of footprint)
+    ├── /dev/sdc (raw, 100.00 GiB)  30.00 GiB (primary, 17.6% of footprint)
+    └── /dev/sdd (raw, 100.00 GiB)  0 B (unallocated, 0.0% of footprint)
 ```
 
 </details>
@@ -215,7 +220,8 @@ Accuracy:          full
   "logical_allocated_bytes": 409600,
   "physical_data_bytes": 409600,
   "redundancy_bytes": 409600,
-  "physical_total_bytes": 819200,
+  "physical_footprint_bytes": 819200,
+  "physical_capacity_bytes": 107374182400,
   "accuracy": "full",
   "warnings": [
     "filesystem allocated extents mapped through read-only block topology",
@@ -227,6 +233,7 @@ Accuracy:          full
       "device": "/dev/sde",
       "used_bytes": 409600,
       "raw_used_bytes": 491520,
+      "size_bytes": 53687091200,
       "data_bytes": 0,
       "metadata_bytes": 40960,
       "mirror_bytes": 0,
@@ -237,6 +244,7 @@ Accuracy:          full
       "device": "/dev/sdg",
       "used_bytes": 409600,
       "raw_used_bytes": 491520,
+      "size_bytes": 53687091200,
       "data_bytes": 0,
       "metadata_bytes": 0,
       "mirror_bytes": 409600,
@@ -280,12 +288,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("mount=%s df=%d scanned=%d (%s) physical=%d accuracy=%s\n",
+	fmt.Printf("mount=%s df=%d scanned=%d (%s) footprint=%d capacity=%d accuracy=%s\n",
 		res.Mountpoint, res.FilesystemUsedBytes, res.ScannedAllocatedBytes,
-		res.AccountingMode, res.PhysicalTotalBytes, res.Accuracy)
+		res.AccountingMode, res.PhysicalFootprintBytes, res.PhysicalCapacityBytes, res.Accuracy)
 	for _, dev := range res.Devices {
-		fmt.Printf("  %s: used=%d raw=%d mirror=%d unknown=%d\n",
-			dev.Device, dev.UsedBytes, dev.RawUsedBytes, dev.MirrorBytes, dev.UnknownBytes)
+		fmt.Printf("  %s: used=%d raw=%d size=%d mirror=%d unknown=%d\n",
+			dev.Device, dev.UsedBytes, dev.RawUsedBytes, dev.SizeBytes, dev.MirrorBytes, dev.UnknownBytes)
 	}
 }
 ```

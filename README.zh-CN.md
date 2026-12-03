@@ -46,15 +46,16 @@ sudo fsfootprint -v --show-topology /data
 以下示例展示更简单的双盘 RAID1；不加 `-v --show-topology` 时，会输出这样的简洁表格：
 
 ```text
-Mountpoint:        /mnt/data (ext4 on /dev/md127)
-Filesystem used:   10.00 GiB (df -B1)
-Scanned allocated: 10.12 GiB (accounting: df-scaled, ~0.99x)
-Physical total:    20.00 GiB (primary: 10.00 GiB, mirror: 10.00 GiB)
-Accuracy:          full
+Mountpoint:         /mnt/data (ext4 on /dev/md127)
+Filesystem used:    10.00 GiB (df -B1)
+Scanned allocated:  10.12 GiB (accounting: df-scaled, ~0.99x)
+Physical footprint: 20.00 GiB (primary: 10.00 GiB, mirror: 10.00 GiB)
+Backing capacity:   100.00 GiB
+Accuracy:           full
 
-DEVICE    USED       DATA+META  UNKNOWN    MIRROR     % OF PHYS
-/dev/sde  10.00 GiB  64.00 MiB  9.94 GiB   0 B        50.0%
-/dev/sdg  10.00 GiB  0 B        0 B        10.00 GiB  50.0%
+DEVICE    USED       DEV_SIZE   DATA+META  UNKNOWN    MIRROR     FOOTPRINT%
+/dev/sde  10.00 GiB  50.00 GiB  64.00 MiB  9.94 GiB   0 B        50.0%
+/dev/sdg  10.00 GiB  50.00 GiB  0 B        0 B        10.00 GiB  50.0%
 
 Notes:
   - filesystem allocated extents mapped through read-only block topology
@@ -158,28 +159,32 @@ sudo fsfootprint --bytes /data               # 在非 JSON 模式下以纯字节
 sudo fsfootprint --show-topology /data       # 展示块设备拓扑节点与 topology_edges 边流量
 sudo fsfootprint --show-extents /data        # 展示扫描到的文件系统 extent
 sudo fsfootprint --json /data                # 稳定 JSON 输出（等价于 --format json，schema_version: 1）
+sudo fsfootprint --help                      # 查看详细字段口径说明与示例
+man fsfootprint                              # make install 后查看完整手册页
 ```
 
-- **`% OF PHYS` 列 / `of phys` 后缀**：计算公式为 `used_bytes / physical_total_bytes × 100%`（分母为底层所有叶子设备物理占用之和，而非逻辑容量或 `reflink` 压缩率）。
+- **`FOOTPRINT%` 列 / `of footprint` 后缀**：计算公式为 `used_bytes / physical_footprint_bytes × 100%`（分母为底层所有叶子设备物理占用之和，而非物理盘总容量或 `reflink` 压缩率）。
+- **`DEV_SIZE` 与 `Backing capacity`**：展示单块叶子盘/分区的总容量以及底层所有叶子设备容量总和（包含 `0 B` 未分配 PV）。
 - **JSON `topology_edges`**：仅在传入 `--show-topology`（或 Go SDK `fsfootprint.WithTopology()`）时返回，默认精简 JSON 中省略（`omitempty`）。
 
 <details>
 <summary>示例：<code>sudo fsfootprint --format tree /data</code>（LVM 跨 RAID1 + 直连盘 + 空闲 PV）</summary>
 
 ```text
-Mountpoint:        /data (xfs on /dev/mapper/vg-data)
-Filesystem used:   100.00 GiB (df -B1)
-Scanned allocated: 100.00 GiB (accounting: unscaled)
-Physical total:    170.00 GiB (primary: 100.00 GiB, mirror: 70.00 GiB)
-Accuracy:          full
+Mountpoint:         /data (xfs on /dev/mapper/vg-data)
+Filesystem used:    100.00 GiB (df -B1)
+Scanned allocated:  100.00 GiB (accounting: unscaled)
+Physical footprint: 170.00 GiB (primary: 100.00 GiB, mirror: 70.00 GiB)
+Backing capacity:   400.00 GiB
+Accuracy:           full
 
-/data (xfs)  [100.00 GiB logical -> 170.00 GiB physical]
+/data (xfs)  [100.00 GiB logical -> 170.00 GiB physical footprint]
 └── /dev/mapper/vg-data (dm linear)
     ├── /dev/md1 (md raid1)  70.00 GiB (primary)
-    │   ├── /dev/sda (raw)  70.00 GiB (primary, 41.2% of phys)
-    │   └── /dev/sdb (raw)  70.00 GiB (mirror, 41.2% of phys)
-    ├── /dev/sdc (raw)  30.00 GiB (primary, 17.6% of phys)
-    └── /dev/sdd (raw)  0 B (unallocated, 0.0% of phys)
+    │   ├── /dev/sda (raw, 100.00 GiB)  70.00 GiB (primary, 41.2% of footprint)
+    │   └── /dev/sdb (raw, 100.00 GiB)  70.00 GiB (mirror, 41.2% of footprint)
+    ├── /dev/sdc (raw, 100.00 GiB)  30.00 GiB (primary, 17.6% of footprint)
+    └── /dev/sdd (raw, 100.00 GiB)  0 B (unallocated, 0.0% of footprint)
 ```
 
 </details>

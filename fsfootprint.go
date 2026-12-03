@@ -108,6 +108,7 @@ type DeviceUsage struct {
 	Device        DeviceID `json:"device"`
 	UsedBytes     uint64   `json:"used_bytes"`
 	RawUsedBytes  uint64   `json:"raw_used_bytes"`
+	SizeBytes     uint64   `json:"size_bytes"`
 	DataBytes     uint64   `json:"data_bytes"`
 	MetadataBytes uint64   `json:"metadata_bytes"`
 	MirrorBytes   uint64   `json:"mirror_bytes"`
@@ -134,22 +135,23 @@ type TopologyEdge struct {
 // Adding struct fields preserves Go source compatibility for keyed struct literals;
 // unkeyed positional struct literals are not part of the compatibility guarantee.
 type Result struct {
-	SchemaVersion         int            `json:"schema_version"`
-	Mountpoint            string         `json:"mountpoint"`
-	FilesystemUsedBytes   uint64         `json:"filesystem_used_bytes"`
-	ScannedAllocatedBytes uint64         `json:"scanned_allocated_bytes"`
-	AccountingMode        string         `json:"accounting_mode"`
-	Filesystem            FilesystemInfo `json:"filesystem"`
-	LogicalAllocatedBytes uint64         `json:"logical_allocated_bytes"`
-	PhysicalDataBytes     uint64         `json:"physical_data_bytes"`
-	RedundancyBytes       uint64         `json:"redundancy_bytes"`
-	PhysicalTotalBytes    uint64         `json:"physical_total_bytes"`
-	Accuracy              string         `json:"accuracy"`
-	Warnings              []string       `json:"warnings,omitempty"`
-	Devices               []DeviceUsage  `json:"devices"`
-	Topology              []BlockDevice  `json:"topology,omitempty"`
-	TopologyEdges         []TopologyEdge `json:"topology_edges,omitempty"`
-	SourceExtents         []Extent       `json:"source_extents,omitempty"`
+	SchemaVersion          int            `json:"schema_version"`
+	Mountpoint             string         `json:"mountpoint"`
+	FilesystemUsedBytes    uint64         `json:"filesystem_used_bytes"`
+	ScannedAllocatedBytes  uint64         `json:"scanned_allocated_bytes"`
+	AccountingMode         string         `json:"accounting_mode"`
+	Filesystem             FilesystemInfo `json:"filesystem"`
+	LogicalAllocatedBytes  uint64         `json:"logical_allocated_bytes"`
+	PhysicalDataBytes      uint64         `json:"physical_data_bytes"`
+	RedundancyBytes        uint64         `json:"redundancy_bytes"`
+	PhysicalFootprintBytes uint64         `json:"physical_footprint_bytes"`
+	PhysicalCapacityBytes  uint64         `json:"physical_capacity_bytes"`
+	Accuracy               string         `json:"accuracy"`
+	Warnings               []string       `json:"warnings,omitempty"`
+	Devices                []DeviceUsage  `json:"devices"`
+	Topology               []BlockDevice  `json:"topology,omitempty"`
+	TopologyEdges          []TopologyEdge `json:"topology_edges,omitempty"`
+	SourceExtents          []Extent       `json:"source_extents,omitempty"`
 }
 
 type options struct {
@@ -221,19 +223,21 @@ func convertResult(m model.AnalysisResult) Result {
 			Source:     m.Filesystem.Source,
 			Device:     DeviceID(m.Filesystem.Device),
 		},
-		LogicalAllocatedBytes: m.LogicalAllocatedBytes,
-		PhysicalDataBytes:     m.PhysicalDataBytes,
-		RedundancyBytes:       m.RedundancyBytes,
-		PhysicalTotalBytes:    m.PhysicalTotalBytes,
-		Accuracy:              m.Accuracy,
-		Warnings:              slices.Clone(m.Warnings),
-		Devices:               make([]DeviceUsage, len(m.Devices)),
+		LogicalAllocatedBytes:  m.LogicalAllocatedBytes,
+		PhysicalDataBytes:      m.PhysicalDataBytes,
+		RedundancyBytes:        m.RedundancyBytes,
+		PhysicalFootprintBytes: m.PhysicalFootprintBytes,
+		PhysicalCapacityBytes:  m.PhysicalCapacityBytes,
+		Accuracy:               m.Accuracy,
+		Warnings:               slices.Clone(m.Warnings),
+		Devices:                make([]DeviceUsage, len(m.Devices)),
 	}
 	for i, d := range m.Devices {
 		out.Devices[i] = DeviceUsage{
 			Device:        DeviceID(d.Device),
 			UsedBytes:     d.UsedBytes,
 			RawUsedBytes:  d.RawUsedBytes,
+			SizeBytes:     d.SizeBytes,
 			DataBytes:     d.DataBytes,
 			MetadataBytes: d.MetadataBytes,
 			MirrorBytes:   d.MirrorBytes,

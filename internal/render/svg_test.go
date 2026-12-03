@@ -40,8 +40,11 @@ func TestSVGValidMixedStackAndIdlePV(t *testing.T) {
 		`#ff926f`,
 		`stroke-dasharray="6 5"`,
 		`0 B unalloc`,
-		`unallocated · 0.0% of phys`,
+		`unallocated · 0.0% of footprint`,
 		`170.00 GiB`,
+		`PHYSICAL FOOTPRINT`,
+		`100.00 GiB`,
+		`backing capacity: 400.00 GiB`,
 		`Captured scan · accounting: unscaled · accuracy: full`,
 	} {
 		if !strings.Contains(out, want) {
@@ -53,39 +56,40 @@ func TestSVGValidMixedStackAndIdlePV(t *testing.T) {
 func TestSVGSingleRawRAID10DAGAndEscaping(t *testing.T) {
 	// 1. Single RAW disk (no TopologyEdges)
 	rawRes := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            "/raw",
-		FilesystemUsedBytes:   8192,
-		ScannedAllocatedBytes: 8192,
-		AccountingMode:        "unscaled",
-		Filesystem:            model.FilesystemInfo{Mountpoint: "/raw", Type: "ext4", Source: "/dev/sda", Device: "8:0"},
-		PhysicalDataBytes:     8192,
-		PhysicalTotalBytes:    8192,
-		Accuracy:              "full",
-		Devices:               []model.DeviceUsage{{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 8192, DataBytes: 8192}},
-		Topology:              []model.BlockDevice{{ID: "8:0", Name: "sda", Path: "/dev/sda", Type: model.DeviceRaw}},
+		SchemaVersion:          1,
+		Mountpoint:             "/raw",
+		FilesystemUsedBytes:    8192,
+		ScannedAllocatedBytes:  8192,
+		AccountingMode:         "unscaled",
+		Filesystem:             model.FilesystemInfo{Mountpoint: "/raw", Type: "ext4", Source: "/dev/sda", Device: "8:0"},
+		PhysicalDataBytes:      8192,
+		PhysicalFootprintBytes: 8192,
+		PhysicalCapacityBytes:  16384,
+		Accuracy:               "full",
+		Devices:                []model.DeviceUsage{{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 8192, SizeBytes: 16384, DataBytes: 8192}},
+		Topology:               []model.BlockDevice{{ID: "8:0", Name: "sda", Path: "/dev/sda", Type: model.DeviceRaw, SizeBytes: 16384}},
 	}
 	var rawBuf bytes.Buffer
 	if err := SVG(&rawBuf, rawRes, SVGOptions{RawBytes: true, Verbose: true}); err != nil {
 		t.Fatal(err)
 	}
 	assertValidXML(t, rawBuf.Bytes())
-	if !strings.Contains(rawBuf.String(), `8192 B`) || !strings.Contains(rawBuf.String(), `100.0% of phys`) || !strings.Contains(rawBuf.String(), `id=8:0`) {
+	if !strings.Contains(rawBuf.String(), `8192 B`) || !strings.Contains(rawBuf.String(), `100.0% of footprint`) || !strings.Contains(rawBuf.String(), `id=8:0`) || !strings.Contains(rawBuf.String(), `16384 B`) {
 		t.Fatalf("unexpected single raw SVG:\n%s", rawBuf.String())
 	}
 
 	// 2. RAID10 3-disk mixed primary + mirror
 	r10 := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            "/r10",
-		FilesystemUsedBytes:   12288,
-		ScannedAllocatedBytes: 12288,
-		AccountingMode:        "unscaled",
-		Filesystem:            model.FilesystemInfo{Mountpoint: "/r10", Type: "ext4", Source: "/dev/md10", Device: "9:10"},
-		PhysicalDataBytes:     12288,
-		RedundancyBytes:       12288,
-		PhysicalTotalBytes:    24576,
-		Accuracy:              "full",
+		SchemaVersion:          1,
+		Mountpoint:             "/r10",
+		FilesystemUsedBytes:    12288,
+		ScannedAllocatedBytes:  12288,
+		AccountingMode:         "unscaled",
+		Filesystem:             model.FilesystemInfo{Mountpoint: "/r10", Type: "ext4", Source: "/dev/md10", Device: "9:10"},
+		PhysicalDataBytes:      12288,
+		RedundancyBytes:        12288,
+		PhysicalFootprintBytes: 24576,
+		Accuracy:               "full",
 		Devices: []model.DeviceUsage{
 			{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 8192, DataBytes: 4096, MirrorBytes: 4096},
 		},
@@ -108,17 +112,17 @@ func TestSVGSingleRawRAID10DAGAndEscaping(t *testing.T) {
 
 	// 3. DAG shared node + XML hostile escaping
 	dag := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            "/mnt/<bad>&\"'\npath",
-		FilesystemUsedBytes:   8192,
-		ScannedAllocatedBytes: 10000,
-		AccountingMode:        "df-scaled",
-		Filesystem:            model.FilesystemInfo{Mountpoint: "/mnt/<bad>&\"'\npath", Type: "xfs", Source: "/dev/mapper/top", Device: "253:0"},
-		PhysicalDataBytes:     8192,
-		PhysicalTotalBytes:    8192,
-		Accuracy:              "full",
-		Warnings:              []string{"warn <script>alert(1)</script> & note"},
-		Devices:               []model.DeviceUsage{{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 10000, DataBytes: 8192}},
+		SchemaVersion:          1,
+		Mountpoint:             "/mnt/<bad>&\"'\npath",
+		FilesystemUsedBytes:    8192,
+		ScannedAllocatedBytes:  10000,
+		AccountingMode:         "df-scaled",
+		Filesystem:             model.FilesystemInfo{Mountpoint: "/mnt/<bad>&\"'\npath", Type: "xfs", Source: "/dev/mapper/top", Device: "253:0"},
+		PhysicalDataBytes:      8192,
+		PhysicalFootprintBytes: 8192,
+		Accuracy:               "full",
+		Warnings:               []string{"warn <script>alert(1)</script> & note"},
+		Devices:                []model.DeviceUsage{{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 10000, DataBytes: 8192}},
 		Topology: []model.BlockDevice{
 			{ID: "253:0", Type: model.DeviceDM, DM: &model.DMInfo{Name: "top&<x>", Segments: []model.DMSegment{{Device: "253:1"}, {Device: "253:2"}}}},
 			{ID: "253:1", Type: model.DeviceDM, DM: &model.DMInfo{Name: "left"}},

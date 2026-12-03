@@ -1,0 +1,239 @@
+.TH FSFOOTPRINT 1 "December 2026" "fsfootprint" "System Administration"
+.SH NAME
+fsfootprint \- map Linux filesystem allocated space to underlying physical block devices
+.SH SYNOPSIS
+.B fsfootprint
+[\fIOPTIONS\fR]
+\fImountpoint\fR|\fIpath\fR|\fIblock-device\fR
+.SH DESCRIPTION
+.B fsfootprint
+performs read-only extent scanning via
+.B FS_IOC_GETFSMAP
+and resolves
+.B ext4
+and
+.B XFS
+allocations recursively through
+.B DM/LVM linear
+and
+.B MD RAID0/1/10 (near)
+layers down to leaf block devices or partitions.
+.PP
+It separates primary data/metadata usage from mirror/parity overhead, preserves
+pre-alignment scan totals alongside
+.BR df (1)-aligned
+per-device figures, and renders tables, Unicode trees, Mermaid diagrams,
+standalone SVG topology usage maps, or JSON output.
+.PP
+Passing a subdirectory analyzes the entire mounted filesystem containing that
+path. Unsupported targets (such as
+.IR dm-crypt ,
+.IR dm-thin ,
+.IR "LVM striped" ,
+.IR RAID4/5/6 ,
+or
+.IR "RAID10 far/offset" )
+fail closed with an explicit error.
+.SH OPTIONS
+.TP
+.BI \-\-format " fmt"
+Select output format:
+.BR table " (default), " tree ", " json ", " mermaid ", or " svg .
+Selecting
+.BR tree ", " mermaid ", or " svg
+automatically enables topology and per-hop edge accounting.
+.TP
+.BI \-\-output " path"
+Write rendered output to
+.I path
+(mode 0644) instead of standard output.
+.TP
+.B \-\-json
+Output structured JSON
+.RB ( schema_version: 1 ).
+Equivalent to
+.BR "--format json" .
+Returns exit status 2 if combined with a non-json
+.B \-\-format
+value.
+.TP
+.B \-\-bytes
+Display exact raw byte counts
+.RI ( "<n> B" )
+instead of IEC binary units
+.RI ( KiB / MiB / GiB )
+in non-JSON output formats.
+.TP
+.B \-\-show-topology
+Include discovered block devices in
+.B topology
+and directed per-hop byte usage in
+.B topology_edges
+(including 0 B unallocated PVs/members).
+.TP
+.B \-\-show-extents
+Include scanned filesystem extents in output.
+.TP
+.B \-v
+Verbose mode. Includes
+.B RAW_USED
+(pre-alignment GETFSMAP bytes), raw edge byte counts, and sysfs major:minor device IDs.
+.TP
+.B \-\-version
+Print version, commit, and build date, then exit.
+.TP
+.BR \-h ", " \-\-help
+Show detailed usage and field descriptions on standard output and exit.
+.SH OUTPUT FIELDS
+.SS Summary Lines (table and tree modes)
+.TP
+.B Filesystem used
+Used bytes reported by
+.BR statfs (2)
+.RI ( blocks " - " bfree ),
+matching
+.BR "df -B1" .
+.TP
+.B Scanned allocated
+Union of non-free physical extents scanned via
+.BR FS_IOC_GETFSMAP ,
+plus the alignment indicator:
+.B unscaled
+when scanned bytes equal
+.BR "Filesystem used" ,
+or
+.B "df-scaled (~Nx)"
+when device numbers are scaled proportionally to match
+.BR df .
+.TP
+.B Physical footprint
+Sum of allocated bytes across all leaf block devices, including RAID mirror and
+parity copies
+.RI ( primary " + " mirror " [+ " parity ]).
+This measures physical space consumed on disks by the filesystem, not total disk capacity.
+.TP
+.B Backing capacity
+Sum of total block device capacities across all discovered leaf block devices
+(including 0 B unallocated PVs or members).
+.TP
+.B Accuracy
+.B full
+when MD arrays are clean/idle and no DM device is suspended; otherwise
+.B best-effort
+with diagnostic notes.
+.SS Table Columns
+.TP
+.B DEVICE
+Resolved leaf block device path (for example
+.IR /dev/sda8 ).
+.TP
+.B USED
+.BR df -aligned
+physical bytes consumed on this device (column sum equals
+.BR "Physical footprint" ).
+.TP
+.B RAW_USED
+Pre-alignment mapped bytes from
+.B FS_IOC_GETFSMAP
+.RB ( \-v
+only).
+.TP
+.B DEV_SIZE
+Total block size of this leaf disk or partition.
+.TP
+.B DATA+META
+File data plus filesystem metadata bytes mapped onto this device.
+.TP
+.B UNKNOWN
+Primary bytes whose data vs. metadata split was not reported by the filesystem
+scanner (common on
+.BR ext4 ).
+.TP
+.B MIRROR
+Mirror replica bytes mapped onto this device.
+.TP
+.B FOOTPRINT%
+Share of total physical footprint on this device:
+.IR USED " / " "Physical footprint" " * 100%."
+.SS JSON Output (schema_version: 1)
+Stable automation fields include
+.BR filesystem_used_bytes ,
+.BR scanned_allocated_bytes ,
+.BR accounting_mode ,
+.BR logical_allocated_bytes ,
+.BR physical_data_bytes ,
+.BR redundancy_bytes ,
+.BR physical_footprint_bytes ,
+.BR physical_capacity_bytes ,
+.BR accuracy ,
+.BR warnings ,
+.B devices[]
+(with
+.BR used_bytes ", " raw_used_bytes ", " size_bytes ", " data_bytes ", " metadata_bytes ", " mirror_bytes ", " parity_bytes ", " unknown_bytes ),
+and optional
+.B topology
+/
+.B topology_edges
+when
+.B \-\-show-topology
+is passed.
+.SH ACCOUNTING MODEL
+.B FS_IOC_GETFSMAP
+and
+.BR statfs (2)
+can differ in both directions:
+.B ext4
+metadata extents may be scanned without being counted in
+.BR df " Used,"
+while
+.B XFS
+deducts in-kernel reserved blocks from
+.I bfree
+that
+.B GETFSMAP
+reports as free.
+.B fsfootprint
+reports raw scan totals in
+.B RAW_USED
+and scales per-device role buckets proportionally to
+.B df -B1
+in
+.BR USED .
+.SH PRIVILEGES
+Read-only queries against
+.B FS_IOC_GETFSMAP
+and
+.I /dev/mapper/control
+require
+.B root
+or
+.B CAP_SYS_ADMIN
+.RI ( "setcap cap_sys_admin+ep /usr/local/bin/fsfootprint" ).
+Runtime external tools such as
+.BR dmsetup (8)
+or
+.BR mdadm (8)
+are not invoked.
+.SH EXIT STATUS
+.TP
+.B 0
+Analysis or help/version completed successfully.
+.TP
+.B 1
+Runtime, permission, or unsupported-layer failure.
+.TP
+.B 2
+Invalid CLI arguments or conflicting flags.
+.SH EXAMPLES
+.nf
+sudo fsfootprint /data
+sudo fsfootprint \-\-format tree /data
+sudo fsfootprint \-\-format svg /data \-\-output /tmp/data.svg
+sudo fsfootprint \-v \-\-bytes /data
+sudo fsfootprint \-\-json \-\-show-topology /data
+.fi
+.SH SEE ALSO
+.BR df (1),
+.BR lsblk (8),
+.BR dmsetup (8),
+.BR mdadm (8)

@@ -15,11 +15,11 @@
 | `TestIntegrationRawExt4AndXFSReflink` (ext4) | `ext4` | `RAW` loop disk | `df -B1` alignment + `FIEMAP` backing magic | Required, Executed |
 | `TestIntegrationRawExt4AndXFSReflink` (XFS reflink) | `XFS` (`rmapbt=1, reflink=1`) | `RAW` loop disk | Differential shared-extent dedup (<=2 MiB delta for 3x8 MiB clones) + `df -B1` | Required, Executed |
 | `TestIntegrationMDRAID0EqualAndUnequalWithOracle` | `ext4` | `MD RAID0` 3-disk unequal (`64M/96M/128M`, 512K chunk) + device-path lookup | Multi-zone `df -B1` sum + `FIEMAP` backing magic | Required, Executed |
-| `TestIntegrationMDRAID1WithOracle` | `ext4` | `MD RAID1` 2-disk mirror | `RedundancyBytes == dfUsed`, `PhysicalTotalBytes == 2*dfUsed` + 2-copy `FIEMAP` magic + `topology_edges` conservation | Required, Executed |
-| `TestIntegrationMDRAID10Near3And4DisksWithOracle` | `ext4` | `MD RAID10` `n2` (3-disk odd & 4-disk even) | `PhysicalTotalBytes == 2*dfUsed` + 2-copy `FIEMAP` magic | Required, Executed |
+| `TestIntegrationMDRAID1WithOracle` | `ext4` | `MD RAID1` 2-disk mirror | `RedundancyBytes == dfUsed`, `PhysicalFootprintBytes == 2*dfUsed` + 2-copy `FIEMAP` magic + `topology_edges` conservation | Required, Executed |
+| `TestIntegrationMDRAID10Near3And4DisksWithOracle` | `ext4` | `MD RAID10` `n2` (3-disk odd & 4-disk even) | `PhysicalFootprintBytes == 2*dfUsed` + 2-copy `FIEMAP` magic | Required, Executed |
 | `TestIntegrationDMLinearAndStackedOverRAID0WithOracle` (multi-PV) | `ext4` | `DM linear` (2 segments across 2 loops) + device-path lookup | `df -B1` sum + `FIEMAP` backing magic | Required, Executed |
 | `TestIntegrationDMLinearAndStackedOverRAID0WithOracle` (stacked) | `ext4` | `DM linear` over `MD RAID0` | Recursive mapping, `df -B1` sum + `FIEMAP` backing magic + `topology_edges` conservation | Required, Executed |
-| `TestIntegrationMixedDMOverRAID1AndRawWithIdlePV` | `ext4` | `DM linear` over `MD RAID1` + `RAW` + tail `0 B` idle loop | Edge conservation, `0 B` idle edge assertion, `FIEMAP` oracle, `render.Tree`/`Mermaid`/`SVG` XML smoke check | Required, Executed |
+| `TestIntegrationMixedDMOverRAID1AndRawWithIdlePV` | `ext4` | `DM linear` over `MD RAID1` + `RAW` + tail `0 B` idle loop | Edge conservation, `0 B` idle edge, `PhysicalCapacityBytes == 256 MiB`, `FIEMAP` oracle, `Tree`/`Mermaid`/`SVG` XML smoke check | Required, Executed |
 
 ## Observed Environments
 

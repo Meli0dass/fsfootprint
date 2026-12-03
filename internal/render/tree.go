@@ -20,11 +20,11 @@ func Tree(w io.Writer, result model.AnalysisResult, opts TreeOptions) error {
 	if err := WriteSummaryHeader(w, result, opts.Verbose, opts.RawBytes); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "\n%s (%s)  [%s logical -> %s physical]\n",
+	if _, err := fmt.Fprintf(w, "\n%s (%s)  [%s logical -> %s physical footprint]\n",
 		result.Mountpoint,
 		result.Filesystem.Type,
 		FormatBytes(result.FilesystemUsedBytes, opts.RawBytes),
-		FormatBytes(result.PhysicalTotalBytes, opts.RawBytes),
+		FormatBytes(result.PhysicalFootprintBytes, opts.RawBytes),
 	); err != nil {
 		return err
 	}
@@ -40,11 +40,15 @@ func Tree(w io.Writer, result model.AnalysisResult, opts TreeOptions) error {
 		}
 	}
 	rootName := deviceDisplayName(rootDev, rootID)
-	rootRole := deviceRoleTag(rootDev, rootID, opts.Verbose)
 
 	children := g.outEdges[rootID]
 	if len(children) == 0 {
 		u := g.usageByID[rootID]
+		leafSize := rootDev.SizeBytes
+		if leafSize == 0 {
+			leafSize = u.SizeBytes
+		}
+		rootRole := deviceTagWithSize(rootDev, rootID, opts.Verbose, opts.RawBytes, leafSize)
 		edge := model.TopologyEdge{
 			To:            rootID,
 			UsedBytes:     u.UsedBytes,
@@ -56,16 +60,17 @@ func Tree(w io.Writer, result model.AnalysisResult, opts TreeOptions) error {
 			UnknownBytes:  u.UnknownBytes,
 		}
 		if _, err := fmt.Fprintf(w, "└── %s (%s)  %s\n",
-			rootName, rootRole, formatEdgeMetrics(edge, opts.RawBytes, opts.Verbose, true, result.PhysicalTotalBytes)); err != nil {
+			rootName, rootRole, formatEdgeMetrics(edge, opts.RawBytes, opts.Verbose, true, result.PhysicalFootprintBytes)); err != nil {
 			return err
 		}
 	} else {
+		rootRole := deviceRoleTag(rootDev, rootID, opts.Verbose)
 		if _, err := fmt.Fprintf(w, "└── %s (%s)\n", rootName, rootRole); err != nil {
 			return err
 		}
 		expanded := make(map[model.DeviceID]bool)
 		visiting := map[model.DeviceID]bool{rootID: true}
-		if err := writeTreeChildren(w, "    ", children, g, result.PhysicalTotalBytes, opts, expanded, visiting); err != nil {
+		if err := writeTreeChildren(w, "    ", children, g, result.PhysicalFootprintBytes, opts, expanded, visiting); err != nil {
 			return err
 		}
 	}
@@ -88,7 +93,7 @@ func writeTreeChildren(
 	prefix string,
 	edges []model.TopologyEdge,
 	g graphIndex,
-	physTotal uint64,
+	physFootprint uint64,
 	opts TreeOptions,
 	expanded map[model.DeviceID]bool,
 	visiting map[model.DeviceID]bool,
@@ -108,8 +113,15 @@ func writeTreeChildren(
 		}
 		subEdges := g.outEdges[e.To]
 		isLeaf := len(subEdges) == 0
-		label := fmt.Sprintf("%s (%s)", deviceDisplayName(childDev, e.To), deviceRoleTag(childDev, e.To, opts.Verbose))
-		metrics := formatEdgeMetrics(e, opts.RawBytes, opts.Verbose, isLeaf, physTotal)
+		var leafSize uint64
+		if isLeaf {
+			leafSize = childDev.SizeBytes
+			if leafSize == 0 {
+				leafSize = g.usageByID[e.To].SizeBytes
+			}
+		}
+		label := fmt.Sprintf("%s (%s)", deviceDisplayName(childDev, e.To), deviceTagWithSize(childDev, e.To, opts.Verbose, opts.RawBytes, leafSize))
+		metrics := formatEdgeMetrics(e, opts.RawBytes, opts.Verbose, isLeaf, physFootprint)
 
 		var annotation string
 		shouldRecurse := !isLeaf
@@ -134,7 +146,7 @@ func writeTreeChildren(
 		}
 		if shouldRecurse {
 			visiting[e.To] = true
-			if err := writeTreeChildren(w, childPrefix, subEdges, g, physTotal, opts, expanded, visiting); err != nil {
+			if err := writeTreeChildren(w, childPrefix, subEdges, g, physFootprint, opts, expanded, visiting); err != nil {
 				return err
 			}
 			delete(visiting, e.To)

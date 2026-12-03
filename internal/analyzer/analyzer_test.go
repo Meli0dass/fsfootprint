@@ -52,7 +52,7 @@ func TestAnalyzeRAID1MapsMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.LogicalAllocatedBytes != 8192 || got.PhysicalTotalBytes != 16384 || got.RedundancyBytes != 8192 {
+	if got.LogicalAllocatedBytes != 8192 || got.PhysicalFootprintBytes != 16384 || got.RedundancyBytes != 8192 {
 		t.Fatalf("unexpected result: %#v", got)
 	}
 	if len(got.Devices) != 2 || got.Devices[0].TotalBytes != 8192 || got.Devices[1].TotalBytes != 8192 {
@@ -274,7 +274,7 @@ func TestAnalyzeLVMOverRAID0AndSuspendedDM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SchemaVersion != 1 || got.Accuracy != "full" || got.PhysicalTotalBytes != 8192 {
+	if got.SchemaVersion != 1 || got.Accuracy != "full" || got.PhysicalFootprintBytes != 8192 {
 		t.Fatalf("unexpected LVM->RAID0 result: %#v", got)
 	}
 	if len(got.Devices) != 2 || got.Devices[0].UsedBytes != 4096 || got.Devices[1].UsedBytes != 4096 {
@@ -367,10 +367,10 @@ func TestAnalyzeTopologyEdgesMixedStackAndIdlePV(t *testing.T) {
 				},
 			},
 		},
-		"8:0":  {ID: "8:0", Name: "sda", Path: "/dev/sda", Type: model.DeviceRaw},
-		"8:16": {ID: "8:16", Name: "sdb", Path: "/dev/sdb", Type: model.DeviceRaw},
-		"8:32": {ID: "8:32", Name: "sdc", Path: "/dev/sdc", Type: model.DeviceRaw},
-		"8:48": {ID: "8:48", Name: "sdd", Path: "/dev/sdd", Type: model.DeviceRaw},
+		"8:0":  {ID: "8:0", Name: "sda", Path: "/dev/sda", Type: model.DeviceRaw, SizeBytes: 10 << 20},
+		"8:16": {ID: "8:16", Name: "sdb", Path: "/dev/sdb", Type: model.DeviceRaw, SizeBytes: 10 << 20},
+		"8:32": {ID: "8:32", Name: "sdc", Path: "/dev/sdc", Type: model.DeviceRaw, SizeBytes: 20 << 20},
+		"8:48": {ID: "8:48", Name: "sdd", Path: "/dev/sdd", Type: model.DeviceRaw, SizeBytes: 50 << 20},
 	}}
 	extents := []model.Extent{
 		{OffsetBytes: 0, LengthBytes: 6000, Kind: model.ExtentData},
@@ -414,9 +414,16 @@ func TestAnalyzeTopologyEdgesMixedStackAndIdlePV(t *testing.T) {
 			if got.AccountingMode != tc.mode {
 				t.Fatalf("mode = %q, want %q", got.AccountingMode, tc.mode)
 			}
-			// Result.Devices must still exclude the 0-byte idle PV (8:48 / /dev/sdd) for v1 compatibility.
+			// Result.Devices must still exclude the 0-byte idle PV (8:48 / /dev/sdd) while
+			// PhysicalCapacityBytes counts all 4 leaf backing disks (including 0-byte 8:48).
 			if len(got.Devices) != 3 {
 				t.Fatalf("expected 3 allocated devices in Result.Devices, got %#v", got.Devices)
+			}
+			if got.PhysicalCapacityBytes != 90<<20 {
+				t.Fatalf("PhysicalCapacityBytes = %d, want %d (sum of all 4 backing leaves)", got.PhysicalCapacityBytes, uint64(90<<20))
+			}
+			if got.Devices[0].SizeBytes != 10<<20 || got.Devices[2].SizeBytes != 20<<20 {
+				t.Fatalf("unexpected per-device SizeBytes: %#v", got.Devices)
 			}
 			// TopologyEdges must have 5 directed edges including 253:0 -> 8:48 (0 B).
 			if len(got.TopologyEdges) != 5 {

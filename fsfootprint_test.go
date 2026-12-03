@@ -33,21 +33,22 @@ func (f fakeScanner) UsedBytes(context.Context, string) (uint64, error)    { ret
 
 func TestConvertResultMatchesModelJSON(t *testing.T) {
 	m := model.AnalysisResult{
-		SchemaVersion:         1,
-		Mountpoint:            "/data",
-		FilesystemUsedBytes:   8192,
-		ScannedAllocatedBytes: 10240,
-		AccountingMode:        "df-scaled",
-		Filesystem:            model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/vg-lv", Device: "253:0"},
-		LogicalAllocatedBytes: 8192,
-		PhysicalDataBytes:     8192,
-		RedundancyBytes:       8192,
-		PhysicalTotalBytes:    16384,
-		Accuracy:              "full",
-		Warnings:              []string{"w1"},
+		SchemaVersion:          1,
+		Mountpoint:             "/data",
+		FilesystemUsedBytes:    8192,
+		ScannedAllocatedBytes:  10240,
+		AccountingMode:         "df-scaled",
+		Filesystem:             model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/vg-lv", Device: "253:0"},
+		LogicalAllocatedBytes:  8192,
+		PhysicalDataBytes:      8192,
+		RedundancyBytes:        8192,
+		PhysicalFootprintBytes: 16384,
+		PhysicalCapacityBytes:  2 << 20,
+		Accuracy:               "full",
+		Warnings:               []string{"w1"},
 		Devices: []model.DeviceUsage{
-			{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 10240, DataBytes: 4096, MetadataBytes: 4096},
-			{Device: "/dev/sdb", UsedBytes: 8192, RawUsedBytes: 10240, MirrorBytes: 8192},
+			{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 10240, SizeBytes: 1 << 20, DataBytes: 4096, MetadataBytes: 4096},
+			{Device: "/dev/sdb", UsedBytes: 8192, RawUsedBytes: 10240, SizeBytes: 1 << 20, MirrorBytes: 8192},
 		},
 		Topology: []model.BlockDevice{
 			{
@@ -144,8 +145,8 @@ func TestV1JSONFieldRegression(t *testing.T) {
 				},
 			},
 		},
-		"8:0":  {ID: "8:0", Name: "sda", Path: "/dev/sda", Type: model.DeviceRaw},
-		"8:16": {ID: "8:16", Name: "sdb", Path: "/dev/sdb", Type: model.DeviceRaw},
+		"8:0":  {ID: "8:0", Name: "sda", Path: "/dev/sda", Type: model.DeviceRaw, SizeBytes: 2 << 20},
+		"8:16": {ID: "8:16", Name: "sdb", Path: "/dev/sdb", Type: model.DeviceRaw, SizeBytes: 2 << 20},
 	}}
 	a := &Analyzer{
 		inner: analyzer.Analyzer{
@@ -171,16 +172,17 @@ func TestV1JSONFieldRegression(t *testing.T) {
 	}
 
 	wantScalars := map[string]any{
-		"schema_version":          float64(1),
-		"mountpoint":              "/mnt/raid1",
-		"filesystem_used_bytes":   float64(800),
-		"scanned_allocated_bytes": float64(1000),
-		"accounting_mode":         "df-scaled",
-		"logical_allocated_bytes": float64(800),
-		"physical_data_bytes":     float64(800),
-		"redundancy_bytes":        float64(800),
-		"physical_total_bytes":    float64(1600),
-		"accuracy":                "full",
+		"schema_version":           float64(1),
+		"mountpoint":               "/mnt/raid1",
+		"filesystem_used_bytes":    float64(800),
+		"scanned_allocated_bytes":  float64(1000),
+		"accounting_mode":          "df-scaled",
+		"logical_allocated_bytes":  float64(800),
+		"physical_data_bytes":      float64(800),
+		"redundancy_bytes":         float64(800),
+		"physical_footprint_bytes": float64(1600),
+		"physical_capacity_bytes":  float64(4 << 20),
+		"accuracy":                 "full",
 	}
 	for k, want := range wantScalars {
 		if gotVal, ok := doc[k]; !ok || gotVal != want {
@@ -208,10 +210,10 @@ func TestV1JSONFieldRegression(t *testing.T) {
 	}
 	dev0 := devs[0].(map[string]any)
 	dev1 := devs[1].(map[string]any)
-	if dev0["device"] != "/dev/sda" || dev0["used_bytes"] != float64(800) || dev0["raw_used_bytes"] != float64(1000) || dev0["unknown_bytes"] != float64(800) || dev0["mirror_bytes"] != float64(0) {
+	if dev0["device"] != "/dev/sda" || dev0["used_bytes"] != float64(800) || dev0["raw_used_bytes"] != float64(1000) || dev0["size_bytes"] != float64(2<<20) || dev0["unknown_bytes"] != float64(800) || dev0["mirror_bytes"] != float64(0) {
 		t.Fatalf("unexpected primary device JSON: %#v", dev0)
 	}
-	if dev1["device"] != "/dev/sdb" || dev1["used_bytes"] != float64(800) || dev1["raw_used_bytes"] != float64(1000) || dev1["mirror_bytes"] != float64(800) || dev1["unknown_bytes"] != float64(0) {
+	if dev1["device"] != "/dev/sdb" || dev1["used_bytes"] != float64(800) || dev1["raw_used_bytes"] != float64(1000) || dev1["size_bytes"] != float64(2<<20) || dev1["mirror_bytes"] != float64(800) || dev1["unknown_bytes"] != float64(0) {
 		t.Fatalf("unexpected mirror device JSON: %#v", dev1)
 	}
 

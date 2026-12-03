@@ -190,26 +190,30 @@ func SVG(w io.Writer, result model.AnalysisResult, opts SVGOptions) error {
 		totalParity += d.ParityBytes
 	}
 
-	titleText := fmt.Sprintf("%s (%s) · %s -> %s",
+	titleText := fmt.Sprintf("%s (%s) · %s -> %s footprint",
 		result.Mountpoint,
 		result.Filesystem.Type,
 		FormatBytes(result.FilesystemUsedBytes, opts.RawBytes),
-		FormatBytes(result.PhysicalTotalBytes, opts.RawBytes),
+		FormatBytes(result.PhysicalFootprintBytes, opts.RawBytes),
 	)
-	descText := fmt.Sprintf("%s on %s: %s, accuracy %s, primary %s, mirror %s, physical total %s.",
+	descText := fmt.Sprintf("%s on %s: %s, accuracy %s, primary %s, mirror %s, physical footprint %s, backing capacity %s.",
 		result.Mountpoint,
 		result.Filesystem.Source,
 		AccountingSummary(result),
 		result.Accuracy,
 		FormatBytes(result.PhysicalDataBytes, opts.RawBytes),
 		FormatBytes(totalMirror, opts.RawBytes),
-		FormatBytes(result.PhysicalTotalBytes, opts.RawBytes),
+		FormatBytes(result.PhysicalFootprintBytes, opts.RawBytes),
+		FormatBytes(result.PhysicalCapacityBytes, opts.RawBytes),
 	)
 	subtitleText := fmt.Sprintf("Source: %s · %s · accuracy: %s",
 		result.Filesystem.Source,
 		AccountingSummary(result),
 		result.Accuracy,
 	)
+	if result.PhysicalCapacityBytes > 0 {
+		subtitleText += " · backing capacity: " + FormatBytes(result.PhysicalCapacityBytes, opts.RawBytes)
+	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-labelledby="title desc">`,
@@ -259,7 +263,7 @@ func SVG(w io.Writer, result model.AnalysisResult, opts SVGOptions) error {
 		}
 		pill := formatSVGPill(e, opts.RawBytes, opts.Verbose)
 		isLeaf := len(g.outEdges[e.To]) == 0
-		fullDesc := formatEdgeMetrics(e, opts.RawBytes, opts.Verbose, isLeaf, result.PhysicalTotalBytes)
+		fullDesc := formatEdgeMetrics(e, opts.RawBytes, opts.Verbose, isLeaf, result.PhysicalFootprintBytes)
 		writeSVGEdge(&b, x1, y1, x2, y2, stroke, dashed, pill, fullDesc, actualColGap, yOffset)
 	}
 
@@ -307,8 +311,8 @@ func SVG(w io.Writer, result model.AnalysisResult, opts SVGOptions) error {
 	fmt.Fprintf(&b, `  <text x="%.0f" y="%.0f" font-size="12" fill="#b6cebd" font-weight="600" letter-spacing="1">%s</text>`+"\n", c2x, summaryTop+28, mirrorLabel)
 	fmt.Fprintf(&b, `  <text x="%.0f" y="%.0f" font-size="28" fill="#ff926f" font-weight="700">%s</text>`+"\n", c2x, summaryTop+68, escapeXML(FormatBytes(redundancyVal, opts.RawBytes)))
 	fmt.Fprintf(&b, `  <text x="%.0f" y="%.0f" font-size="28" fill="#b6cebd" font-weight="400">=</text>`+"\n", eqX, summaryTop+66)
-	fmt.Fprintf(&b, `  <text x="%.0f" y="%.0f" font-size="12" fill="#cde6ae" font-weight="600" letter-spacing="1">TOTAL ACROSS DEVICES</text>`+"\n", c3x, summaryTop+28)
-	fmt.Fprintf(&b, `  <text x="%.0f" y="%.0f" font-size="32" fill="#d2f779" font-weight="700" letter-spacing="-0.5">%s</text>`+"\n", c3x, summaryTop+68, escapeXML(FormatBytes(result.PhysicalTotalBytes, opts.RawBytes)))
+	fmt.Fprintf(&b, `  <text x="%.0f" y="%.0f" font-size="12" fill="#cde6ae" font-weight="600" letter-spacing="1">PHYSICAL FOOTPRINT</text>`+"\n", c3x, summaryTop+28)
+	fmt.Fprintf(&b, `  <text x="%.0f" y="%.0f" font-size="32" fill="#d2f779" font-weight="700" letter-spacing="-0.5">%s</text>`+"\n", c3x, summaryTop+68, escapeXML(FormatBytes(result.PhysicalFootprintBytes, opts.RawBytes)))
 
 	// Mandatory accounting footnote
 	footLine1 := fmt.Sprintf("Captured scan · %s · accuracy: %s · scanned: %s · df -B1: %s",
@@ -317,6 +321,9 @@ func SVG(w io.Writer, result model.AnalysisResult, opts SVGOptions) error {
 		FormatBytes(result.ScannedAllocatedBytes, opts.RawBytes),
 		FormatBytes(result.FilesystemUsedBytes, opts.RawBytes),
 	)
+	if result.PhysicalCapacityBytes > 0 {
+		footLine1 += " · backing capacity: " + FormatBytes(result.PhysicalCapacityBytes, opts.RawBytes)
+	}
 	fmt.Fprintf(&b, `  <text x="%.0f" y="%.0f" font-size="13" fill="#b6cebd" font-weight="400">%s</text>`+"\n",
 		padX, footTop+14, escapeXML(truncateText(footLine1, 128)))
 	if len(result.Warnings) > 0 {
@@ -570,8 +577,8 @@ func writeSVGDeviceCard(
 		roleSummary = "parity"
 	}
 
-	pct := FormatPercent(agg.UsedBytes, result.PhysicalTotalBytes)
-	sub := fmt.Sprintf("%s · %s of phys", roleSummary, pct)
+	pct := FormatPercent(agg.UsedBytes, result.PhysicalFootprintBytes)
+	sub := fmt.Sprintf("%s · %s of footprint", roleSummary, pct)
 	if opts.Verbose {
 		if id != "" {
 			sub += fmt.Sprintf(" · id=%s", id)
@@ -581,14 +588,30 @@ func writeSVGDeviceCard(
 		}
 	}
 
+	leafSize := dev.SizeBytes
+	if leafSize == 0 && hasUsage {
+		leafSize = u.SizeBytes
+	}
 	amount := FormatBytes(agg.UsedBytes, opts.RawBytes)
-	fmt.Fprintf(b, `  <g><title>%s (%s) · %s · %s</title>`, escapeXML(name), escapeXML(roleTag), escapeXML(amount), escapeXML(sub))
+	titleStr := fmt.Sprintf("%s (%s) · %s · %s", name, roleTag, amount, sub)
+	if leafSize > 0 {
+		titleStr += " · cap " + FormatBytes(leafSize, opts.RawBytes)
+	}
+	fmt.Fprintf(b, `  <g><title>%s</title>`, escapeXML(titleStr))
 	fmt.Fprintf(b, `<rect x="%.0f" y="%.0f" width="%.0f" height="%.0f" rx="15" fill="#193e33" stroke="%s" stroke-width="1.5"%s/>`,
 		p.x, p.y, p.w, p.h, stroke, dash)
 	fmt.Fprintf(b, `<rect x="%.0f" y="%.0f" width="4" height="%.0f" rx="2" fill="%s"/>`,
 		p.x, p.y+21, p.h-42, accent)
+	nameMax := 26
+	if leafSize > 0 {
+		nameMax = 18
+	}
 	fmt.Fprintf(b, `<text x="%.0f" y="%.0f" font-size="16" fill="#d6e2d2" font-weight="600">%s</text>`,
-		p.x+18, p.y+30, escapeXML(truncateText(name, 26)))
+		p.x+18, p.y+30, escapeXML(truncateText(name, nameMax)))
+	if leafSize > 0 {
+		fmt.Fprintf(b, `<text x="%.0f" y="%.0f" font-size="12" fill="#92b39f" text-anchor="end" font-weight="500">%s</text>`,
+			p.x+p.w-16, p.y+29, escapeXML(FormatBytes(leafSize, opts.RawBytes)))
+	}
 	fmt.Fprintf(b, `<text x="%.0f" y="%.0f" font-size="22" fill="%s" font-weight="700">%s</text>`,
 		p.x+18, p.y+60, accent, escapeXML(amount))
 	fmt.Fprintf(b, `<text x="%.0f" y="%.0f" font-size="12" fill="#b6cebd" font-weight="400">%s</text></g>`+"\n",

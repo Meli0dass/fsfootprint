@@ -52,24 +52,24 @@ func FormatPercent(part, total uint64) string {
 	return fmt.Sprintf("%.1f%%", float64(part)*100.0/float64(total))
 }
 
-// WriteSummaryHeader prints the shared mountpoint, accounting, physical total, and
-// accuracy summary lines used by table and tree terminal outputs.
+// WriteSummaryHeader prints the shared mountpoint, accounting, physical footprint,
+// backing capacity, and accuracy summary lines used by table and tree terminal outputs.
 func WriteSummaryHeader(w io.Writer, result model.AnalysisResult, verbose, rawBytes bool) error {
 	if verbose {
-		if _, err := fmt.Fprintf(w, "Mountpoint:        %s (%s on %s, device=%s)\n",
+		if _, err := fmt.Fprintf(w, "Mountpoint:         %s (%s on %s, device=%s)\n",
 			result.Mountpoint, result.Filesystem.Type, result.Filesystem.Source, result.Filesystem.Device); err != nil {
 			return err
 		}
 	} else {
-		if _, err := fmt.Fprintf(w, "Mountpoint:        %s (%s on %s)\n",
+		if _, err := fmt.Fprintf(w, "Mountpoint:         %s (%s on %s)\n",
 			result.Mountpoint, result.Filesystem.Type, result.Filesystem.Source); err != nil {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(w, "Filesystem used:   %s (df -B1)\n", FormatBytes(result.FilesystemUsedBytes, rawBytes)); err != nil {
+	if _, err := fmt.Fprintf(w, "Filesystem used:    %s (df -B1)\n", FormatBytes(result.FilesystemUsedBytes, rawBytes)); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "Scanned allocated: %s (%s)\n", FormatBytes(result.ScannedAllocatedBytes, rawBytes), AccountingSummary(result)); err != nil {
+	if _, err := fmt.Fprintf(w, "Scanned allocated:  %s (%s)\n", FormatBytes(result.ScannedAllocatedBytes, rawBytes), AccountingSummary(result)); err != nil {
 		return err
 	}
 
@@ -79,22 +79,29 @@ func WriteSummaryHeader(w io.Writer, result model.AnalysisResult, verbose, rawBy
 		totalParity += d.ParityBytes
 	}
 	if totalParity > 0 {
-		if _, err := fmt.Fprintf(w, "Physical total:    %s (primary: %s, mirror: %s, parity: %s)\n",
-			FormatBytes(result.PhysicalTotalBytes, rawBytes),
+		if _, err := fmt.Fprintf(w, "Physical footprint: %s (primary: %s, mirror: %s, parity: %s)\n",
+			FormatBytes(result.PhysicalFootprintBytes, rawBytes),
 			FormatBytes(result.PhysicalDataBytes, rawBytes),
 			FormatBytes(totalMirror, rawBytes),
 			FormatBytes(totalParity, rawBytes)); err != nil {
 			return err
 		}
 	} else {
-		if _, err := fmt.Fprintf(w, "Physical total:    %s (primary: %s, mirror: %s)\n",
-			FormatBytes(result.PhysicalTotalBytes, rawBytes),
+		if _, err := fmt.Fprintf(w, "Physical footprint: %s (primary: %s, mirror: %s)\n",
+			FormatBytes(result.PhysicalFootprintBytes, rawBytes),
 			FormatBytes(result.PhysicalDataBytes, rawBytes),
 			FormatBytes(totalMirror, rawBytes)); err != nil {
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(w, "Accuracy:          %s\n", result.Accuracy)
+	capText := "n/a"
+	if result.PhysicalCapacityBytes > 0 {
+		capText = FormatBytes(result.PhysicalCapacityBytes, rawBytes)
+	}
+	if _, err := fmt.Fprintf(w, "Backing capacity:   %s\n", capText); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(w, "Accuracy:           %s\n", result.Accuracy)
 	return err
 }
 
@@ -201,20 +208,29 @@ func deviceDisplayName(dev model.BlockDevice, fallback model.DeviceID) string {
 }
 
 func deviceRoleTag(dev model.BlockDevice, fallbackID model.DeviceID, verbose bool) string {
-	var base string
+	return deviceTagWithSize(dev, fallbackID, verbose, false, 0)
+}
+
+func deviceTagWithSize(dev model.BlockDevice, fallbackID model.DeviceID, verbose, rawBytes bool, leafSizeBytes uint64) string {
+	var parts []string
 	switch dev.Type {
 	case model.DeviceDM:
-		base = "dm"
+		base := "dm"
 		if dev.DM != nil && len(dev.DM.Segments) > 0 && dev.DM.Segments[0].Target != "" {
 			base = "dm " + dev.DM.Segments[0].Target
 		}
+		parts = append(parts, base)
 	case model.DeviceMD:
-		base = "md"
+		base := "md"
 		if dev.MD != nil && dev.MD.Level != "" {
 			base = "md " + dev.MD.Level
 		}
+		parts = append(parts, base)
 	default:
-		base = "raw"
+		parts = append(parts, "raw")
+	}
+	if leafSizeBytes > 0 {
+		parts = append(parts, FormatBytes(leafSizeBytes, rawBytes))
 	}
 	if verbose {
 		id := dev.ID
@@ -222,17 +238,17 @@ func deviceRoleTag(dev model.BlockDevice, fallbackID model.DeviceID, verbose boo
 			id = fallbackID
 		}
 		if id != "" {
-			return fmt.Sprintf("%s, id=%s", base, id)
+			parts = append(parts, fmt.Sprintf("id=%s", id))
 		}
 	}
-	return base
+	return strings.Join(parts, ", ")
 }
 
-func formatEdgeMetrics(e model.TopologyEdge, rawBytes, verbose, isLeaf bool, physTotal uint64) string {
+func formatEdgeMetrics(e model.TopologyEdge, rawBytes, verbose, isLeaf bool, physFootprint uint64) string {
 	if e.UsedBytes == 0 && e.RawUsedBytes == 0 {
 		parts := []string{"unallocated"}
 		if isLeaf {
-			parts = append(parts, FormatPercent(0, physTotal)+" of phys")
+			parts = append(parts, FormatPercent(0, physFootprint)+" of footprint")
 		}
 		return fmt.Sprintf("0 B (%s)", strings.Join(parts, ", "))
 	}
@@ -261,7 +277,7 @@ func formatEdgeMetrics(e model.TopologyEdge, rawBytes, verbose, isLeaf bool, phy
 		parts = append(parts, "raw "+FormatBytes(e.RawUsedBytes, rawBytes))
 	}
 	if isLeaf {
-		parts = append(parts, FormatPercent(e.UsedBytes, physTotal)+" of phys")
+		parts = append(parts, FormatPercent(e.UsedBytes, physFootprint)+" of footprint")
 	}
 	return fmt.Sprintf("%s (%s)", FormatBytes(e.UsedBytes, rawBytes), strings.Join(parts, ", "))
 }

@@ -134,6 +134,21 @@ type AnalysisResult struct {
 	Warnings              []string       `json:"warnings,omitempty"`
 	Devices               []DeviceUsage  `json:"devices"`
 	Topology              []BlockDevice  `json:"topology,omitempty"`
+	TopologyEdges         []TopologyEdge `json:"topology_edges,omitempty"`
 	SourceExtents         []Extent       `json:"source_extents,omitempty"`
 	Target                string         `json:"-"`
+}
+
+// TopologyEdge records byte-granular usage flowing along one directed parent->child
+// block topology hop (both From and To match BlockDevice.ID values in Topology).
+type TopologyEdge struct {
+	From          DeviceID `json:"from"`
+	To            DeviceID `json:"to"`
+	UsedBytes     uint64   `json:"used_bytes"`
+	RawUsedBytes  uint64   `json:"raw_used_bytes"`
+	DataBytes     uint64   `json:"data_bytes"`
+	MetadataBytes uint64   `json:"metadata_bytes"`
+	MirrorBytes   uint64   `json:"mirror_bytes"`
+	ParityBytes   uint64   `json:"parity_bytes"`
+	UnknownBytes  uint64   `json:"unknown_bytes"`
 }

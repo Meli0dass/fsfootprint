@@ -62,6 +62,32 @@ func alignUsage(usage []model.DeviceUsage, scanned, filesystemUsed uint64) ([]mo
 	return result, nil
 }
 
+// alignEdges mirrors alignUsage's proportional df-scaling per topology hop while
+// preserving RawUsedBytes. Unlike leaf DeviceUsage, remainder bytes are not
+// injected into an arbitrary edge because edges span multiple topology layers.
+func alignEdges(edges []model.TopologyEdge, scanned, filesystemUsed uint64) []model.TopologyEdge {
+	if len(edges) == 0 {
+		return nil
+	}
+	result := make([]model.TopologyEdge, len(edges))
+	copy(result, edges)
+	for i := range result {
+		result[i].RawUsedBytes = edges[i].UsedBytes
+	}
+	if scanned == 0 || filesystemUsed == scanned {
+		return result
+	}
+	for i := range result {
+		result[i].DataBytes = scale(result[i].DataBytes, filesystemUsed, scanned)
+		result[i].MetadataBytes = scale(result[i].MetadataBytes, filesystemUsed, scanned)
+		result[i].MirrorBytes = scale(result[i].MirrorBytes, filesystemUsed, scanned)
+		result[i].ParityBytes = scale(result[i].ParityBytes, filesystemUsed, scanned)
+		result[i].UnknownBytes = scale(result[i].UnknownBytes, filesystemUsed, scanned)
+		result[i].UsedBytes = result[i].DataBytes + result[i].MetadataBytes + result[i].MirrorBytes + result[i].ParityBytes + result[i].UnknownBytes
+	}
+	return result
+}
+
 func sumUsage(usage []model.DeviceUsage) uint64 {
 	var total uint64
 	for _, item := range usage {

@@ -70,6 +70,11 @@ func TestConvertResultMatchesModelJSON(t *testing.T) {
 				},
 			},
 		},
+		TopologyEdges: []model.TopologyEdge{
+			{From: "253:0", To: "9:1", UsedBytes: 8192, RawUsedBytes: 10240, DataBytes: 4096, MetadataBytes: 4096},
+			{From: "9:1", To: "8:0", UsedBytes: 8192, RawUsedBytes: 10240, DataBytes: 4096, MetadataBytes: 4096},
+			{From: "9:1", To: "8:16", UsedBytes: 8192, RawUsedBytes: 10240, MirrorBytes: 8192},
+		},
 		SourceExtents: []model.Extent{{Device: "253:0", OffsetBytes: 0, LengthBytes: 8192, Kind: model.ExtentData, Owner: "42"}},
 	}
 
@@ -188,6 +193,9 @@ func TestV1JSONFieldRegression(t *testing.T) {
 	if _, hasTopoState := doc["topology_state"]; hasTopoState {
 		t.Fatalf("unexpected topology_state JSON field: %s", string(raw))
 	}
+	if _, hasEdges := doc["topology_edges"]; hasEdges {
+		t.Fatalf("expected topology_edges omitted when WithTopology is not set: %s", string(raw))
+	}
 
 	fsDoc, ok := doc["filesystem"].(map[string]any)
 	if !ok || fsDoc["mountpoint"] != "/mnt/raid1" || fsDoc["type"] != "ext4" || fsDoc["source"] != "/dev/md1" || fsDoc["device"] != "9:1" {
@@ -205,5 +213,19 @@ func TestV1JSONFieldRegression(t *testing.T) {
 	}
 	if dev1["device"] != "/dev/sdb" || dev1["used_bytes"] != float64(800) || dev1["raw_used_bytes"] != float64(1000) || dev1["mirror_bytes"] != float64(800) || dev1["unknown_bytes"] != float64(0) {
 		t.Fatalf("unexpected mirror device JSON: %#v", dev1)
+	}
+
+	withTopo, err := a.Analyze(context.Background(), "/mnt/raid1", WithTopology())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withTopo.TopologyEdges) != 2 {
+		t.Fatalf("expected 2 topology edges with WithTopology(), got %#v", withTopo.TopologyEdges)
+	}
+	if withTopo.TopologyEdges[0].From != "9:1" || withTopo.TopologyEdges[0].To != "8:0" || withTopo.TopologyEdges[0].UsedBytes != 800 || withTopo.TopologyEdges[0].RawUsedBytes != 1000 || withTopo.TopologyEdges[0].UnknownBytes != 800 {
+		t.Fatalf("unexpected primary topology edge: %#v", withTopo.TopologyEdges[0])
+	}
+	if withTopo.TopologyEdges[1].From != "9:1" || withTopo.TopologyEdges[1].To != "8:16" || withTopo.TopologyEdges[1].UsedBytes != 800 || withTopo.TopologyEdges[1].RawUsedBytes != 1000 || withTopo.TopologyEdges[1].MirrorBytes != 800 {
+		t.Fatalf("unexpected mirror topology edge: %#v", withTopo.TopologyEdges[1])
 	}
 }

@@ -150,14 +150,39 @@ sudo fsfootprint /data
 
 ```bash
 sudo fsfootprint /data                       # 默认人类可读摘要 + 表格 + Notes
+sudo fsfootprint --format tree /data         # 终端带用量的块拓扑树（包含 0 B 未分配 PV）
+sudo fsfootprint --format mermaid /data --output topology.mmd  # 导出 Mermaid flowchart LR 拓扑用量图
+sudo fsfootprint --format svg /data --output topology.svg      # 导出自包含 SVG 拓扑用量图
 sudo fsfootprint -v /data                    # 额外显示 RAW_USED（校准前扫描值）与设备 ID
-sudo fsfootprint --bytes /data               # 文本模式以纯字节显示
-sudo fsfootprint --show-topology /data       # 展示块设备拓扑与 MD/DM 分段
+sudo fsfootprint --bytes /data               # 在非 JSON 模式下以纯字节显示
+sudo fsfootprint --show-topology /data       # 展示块设备拓扑节点与 topology_edges 边流量
 sudo fsfootprint --show-extents /data        # 展示扫描到的文件系统 extent
-sudo fsfootprint --json /data                # 稳定 JSON 输出（schema_version: 1）
+sudo fsfootprint --json /data                # 稳定 JSON 输出（等价于 --format json，schema_version: 1）
 ```
 
-- **`% OF PHYS` 列**：计算公式为 `device.used_bytes / physical_total_bytes × 100%`（分母为底层所有叶子设备物理占用之和，而非逻辑容量或 `reflink` 压缩率）。
+- **`% OF PHYS` 列 / `of phys` 后缀**：计算公式为 `used_bytes / physical_total_bytes × 100%`（分母为底层所有叶子设备物理占用之和，而非逻辑容量或 `reflink` 压缩率）。
+- **JSON `topology_edges`**：仅在传入 `--show-topology`（或 Go SDK `fsfootprint.WithTopology()`）时返回，默认精简 JSON 中省略（`omitempty`）。
+
+<details>
+<summary>示例：<code>sudo fsfootprint --format tree /data</code>（LVM 跨 RAID1 + 直连盘 + 空闲 PV）</summary>
+
+```text
+Mountpoint:        /data (xfs on /dev/mapper/vg-data)
+Filesystem used:   100.00 GiB (df -B1)
+Scanned allocated: 100.00 GiB (accounting: unscaled)
+Physical total:    170.00 GiB (primary: 100.00 GiB, mirror: 70.00 GiB)
+Accuracy:          full
+
+/data (xfs)  [100.00 GiB logical -> 170.00 GiB physical]
+└── /dev/mapper/vg-data (dm linear)
+    ├── /dev/md1 (md raid1)  70.00 GiB (primary)
+    │   ├── /dev/sda (raw)  70.00 GiB (primary, 41.2% of phys)
+    │   └── /dev/sdb (raw)  70.00 GiB (mirror, 41.2% of phys)
+    ├── /dev/sdc (raw)  30.00 GiB (primary, 17.6% of phys)
+    └── /dev/sdd (raw)  0 B (unallocated, 0.0% of phys)
+```
+
+</details>
 
 ---
 

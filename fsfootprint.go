@@ -115,6 +115,21 @@ type DeviceUsage struct {
 	UnknownBytes  uint64   `json:"unknown_bytes"`
 }
 
+// TopologyEdge records byte-granular usage flowing along one directed
+// parent->child block topology hop. From and To reference BlockDevice.ID values
+// in Result.Topology.
+type TopologyEdge struct {
+	From          DeviceID `json:"from"`
+	To            DeviceID `json:"to"`
+	UsedBytes     uint64   `json:"used_bytes"`
+	RawUsedBytes  uint64   `json:"raw_used_bytes"`
+	DataBytes     uint64   `json:"data_bytes"`
+	MetadataBytes uint64   `json:"metadata_bytes"`
+	MirrorBytes   uint64   `json:"mirror_bytes"`
+	ParityBytes   uint64   `json:"parity_bytes"`
+	UnknownBytes  uint64   `json:"unknown_bytes"`
+}
+
 // Result contains the filesystem-to-physical-device allocation analysis output.
 // Adding struct fields preserves Go source compatibility for keyed struct literals;
 // unkeyed positional struct literals are not part of the compatibility guarantee.
@@ -133,6 +148,7 @@ type Result struct {
 	Warnings              []string       `json:"warnings,omitempty"`
 	Devices               []DeviceUsage  `json:"devices"`
 	Topology              []BlockDevice  `json:"topology,omitempty"`
+	TopologyEdges         []TopologyEdge `json:"topology_edges,omitempty"`
 	SourceExtents         []Extent       `json:"source_extents,omitempty"`
 }
 
@@ -144,7 +160,8 @@ type options struct {
 // Option configures Analyze behavior.
 type Option func(*options)
 
-// WithTopology includes the discovered block device topology graph in Result.Topology.
+// WithTopology includes the discovered block device topology graph in
+// Result.Topology and per-hop edge accounting in Result.TopologyEdges.
 func WithTopology() Option {
 	return func(o *options) {
 		o.includeTopology = true
@@ -228,6 +245,22 @@ func convertResult(m model.AnalysisResult) Result {
 		out.Topology = make([]BlockDevice, len(m.Topology))
 		for i, dev := range m.Topology {
 			out.Topology[i] = convertBlockDevice(dev)
+		}
+	}
+	if len(m.TopologyEdges) > 0 {
+		out.TopologyEdges = make([]TopologyEdge, len(m.TopologyEdges))
+		for i, edge := range m.TopologyEdges {
+			out.TopologyEdges[i] = TopologyEdge{
+				From:          DeviceID(edge.From),
+				To:            DeviceID(edge.To),
+				UsedBytes:     edge.UsedBytes,
+				RawUsedBytes:  edge.RawUsedBytes,
+				DataBytes:     edge.DataBytes,
+				MetadataBytes: edge.MetadataBytes,
+				MirrorBytes:   edge.MirrorBytes,
+				ParityBytes:   edge.ParityBytes,
+				UnknownBytes:  edge.UnknownBytes,
+			}
 		}
 	}
 	if len(m.SourceExtents) > 0 {

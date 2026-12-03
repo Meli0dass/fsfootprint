@@ -162,14 +162,39 @@ sudo fsfootprint /data
 
 ```bash
 sudo fsfootprint /data                       # Human-readable summary + table + notes
-sudo fsfootprint -v /data                    # Also show RAW_USED (pre-alignment) column and device IDs
-sudo fsfootprint --bytes /data               # Raw byte counts in text output
-sudo fsfootprint --show-topology /data       # Include discovered MD/DM block topology
+sudo fsfootprint --format tree /data         # Unicode block-topology usage tree (includes 0 B idle PVs)
+sudo fsfootprint --format mermaid /data --output topology.mmd  # Mermaid flowchart LR with usage edges
+sudo fsfootprint --format svg /data --output topology.svg      # Standalone dark-forest SVG topology map
+sudo fsfootprint -v /data                    # Also show RAW_USED (pre-alignment) and device IDs
+sudo fsfootprint --bytes /data               # Raw byte counts in table/tree/mermaid/svg output
+sudo fsfootprint --show-topology /data       # Include topology nodes and topology_edges
 sudo fsfootprint --show-extents /data        # Include scanned filesystem extents
-sudo fsfootprint --json /data                # Stable JSON contract (schema_version: 1)
+sudo fsfootprint --json /data                # Stable JSON contract (alias for --format json, schema_version: 1)
 ```
 
-- **`% OF PHYS` column**: `device.used_bytes / physical_total_bytes × 100%` (denominator is total physical footprint across all leaf devices, not logical capacity and not `reflink` deduplication ratio).
+- **`% OF PHYS` column / `of phys` suffix**: `used_bytes / physical_total_bytes × 100%` (denominator is total physical footprint across all leaf devices, not logical capacity and not `reflink` deduplication ratio).
+- **JSON `topology_edges`**: Returned when `--show-topology` (or `fsfootprint.WithTopology()` in Go) is passed; omitted (`omitempty`) by default to keep plain `--json` compact.
+
+<details>
+<summary>Example: <code>sudo fsfootprint --format tree /data</code> (mixed LVM over RAID1 + raw + idle PV)</summary>
+
+```text
+Mountpoint:        /data (xfs on /dev/mapper/vg-data)
+Filesystem used:   100.00 GiB (df -B1)
+Scanned allocated: 100.00 GiB (accounting: unscaled)
+Physical total:    170.00 GiB (primary: 100.00 GiB, mirror: 70.00 GiB)
+Accuracy:          full
+
+/data (xfs)  [100.00 GiB logical -> 170.00 GiB physical]
+└── /dev/mapper/vg-data (dm linear)
+    ├── /dev/md1 (md raid1)  70.00 GiB (primary)
+    │   ├── /dev/sda (raw)  70.00 GiB (primary, 41.2% of phys)
+    │   └── /dev/sdb (raw)  70.00 GiB (mirror, 41.2% of phys)
+    ├── /dev/sdc (raw)  30.00 GiB (primary, 17.6% of phys)
+    └── /dev/sdd (raw)  0 B (unallocated, 0.0% of phys)
+```
+
+</details>
 
 <details>
 <summary>Example: <code>sudo fsfootprint --json /mnt/data</code> (<code>schema_version: 1</code>)</summary>

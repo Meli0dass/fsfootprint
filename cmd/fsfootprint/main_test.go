@@ -3,11 +3,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Meli0dass/fsfootprint/internal/analyzer"
 	"github.com/Meli0dass/fsfootprint/internal/model"
 )
 
@@ -163,5 +167,140 @@ func TestFormatAnalyzeErrorHints(t *testing.T) {
 	}
 	if got := formatAnalyzeError(errors.New("unsupported DM target \"crypt\"")); !strings.Contains(got, "fails closed") {
 		t.Fatalf("expected fail-closed hint, got %q", got)
+	}
+}
+
+func sampleCLIResult(includeTopo bool) model.AnalysisResult {
+	res := model.AnalysisResult{
+		SchemaVersion:         1,
+		Mountpoint:            "/data",
+		FilesystemUsedBytes:   8192,
+		ScannedAllocatedBytes: 8192,
+		AccountingMode:        "unscaled",
+		Filesystem:            model.FilesystemInfo{Mountpoint: "/data", Type: "xfs", Source: "/dev/mapper/vg-lv", Device: "253:0"},
+		LogicalAllocatedBytes: 8192,
+		PhysicalDataBytes:     8192,
+		RedundancyBytes:       8192,
+		PhysicalTotalBytes:    16384,
+		Accuracy:              "full",
+		Devices: []model.DeviceUsage{
+			{Device: "/dev/sda", UsedBytes: 8192, RawUsedBytes: 8192, DataBytes: 8192},
+			{Device: "/dev/sdb", UsedBytes: 8192, RawUsedBytes: 8192, MirrorBytes: 8192},
+		},
+	}
+	if includeTopo {
+		res.Topology = []model.BlockDevice{
+			{ID: "253:0", Type: model.DeviceDM, DM: &model.DMInfo{Name: "vg-lv", Segments: []model.DMSegment{{Device: "9:1"}}}},
+			{ID: "9:1", Path: "/dev/md1", Type: model.DeviceMD, MD: &model.MDInfo{Level: "raid1", Members: []model.MDMember{{Device: "8:0", Slot: 0}, {Device: "8:16", Slot: 1}}}},
+			{ID: "8:0", Path: "/dev/sda", Type: model.DeviceRaw},
+			{ID: "8:16", Path: "/dev/sdb", Type: model.DeviceRaw},
+		}
+		res.TopologyEdges = []model.TopologyEdge{
+			{From: "253:0", To: "9:1", UsedBytes: 8192, RawUsedBytes: 8192, DataBytes: 8192},
+			{From: "9:1", To: "8:0", UsedBytes: 8192, RawUsedBytes: 8192, DataBytes: 8192},
+			{From: "9:1", To: "8:16", UsedBytes: 8192, RawUsedBytes: 8192, MirrorBytes: 8192},
+		}
+	}
+	return res
+}
+
+func TestRunFormatsAndFlags(t *testing.T) {
+	var seenOpts analyzer.Options
+	stub := func(_ context.Context, _ string, opts analyzer.Options) (model.AnalysisResult, error) {
+		seenOpts = opts
+		return sampleCLIResult(opts.IncludeTopology), nil
+	}
+
+	// Default table format does not request topology.
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"/data"}, &out, &errBuf, stub); code != 0 {
+		t.Fatalf("default table exit=%d stderr=%s", code, errBuf.String())
+	}
+	if seenOpts.IncludeTopology || !strings.Contains(out.String(), "DEVICE") {
+		t.Fatalf("unexpected table behavior: opts=%#v out=%s", seenOpts, out.String())
+	}
+
+	// --format tree implicitly enables IncludeTopology.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"--format", "tree", "/data"}, &out, &errBuf, stub); code != 0 {
+		t.Fatalf("tree exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !seenOpts.IncludeTopology || !strings.Contains(out.String(), "└── /dev/mapper/vg-lv (dm)") {
+		t.Fatalf("unexpected tree behavior: opts=%#v out=%s", seenOpts, out.String())
+	}
+
+	// --format mermaid implicitly enables IncludeTopology.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"--format", "mermaid", "/data"}, &out, &errBuf, stub); code != 0 {
+		t.Fatalf("mermaid exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !seenOpts.IncludeTopology || !strings.Contains(out.String(), "flowchart LR") {
+		t.Fatalf("unexpected mermaid behavior: opts=%#v out=%s", seenOpts, out.String())
+	}
+
+	// --format svg implicitly enables IncludeTopology and emits SVG XML.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"--format", "svg", "/data"}, &out, &errBuf, stub); code != 0 {
+		t.Fatalf("svg exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !seenOpts.IncludeTopology || !strings.Contains(out.String(), "<svg ") {
+		t.Fatalf("unexpected svg behavior: opts=%#v out=%s", seenOpts, out.String())
+	}
+
+	// --json without --show-topology omits topology and topology_edges.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"--json", "/data"}, &out, &errBuf, stub); code != 0 {
+		t.Fatalf("--json exit=%d stderr=%s", code, errBuf.String())
+	}
+	if seenOpts.IncludeTopology || strings.Contains(out.String(), `"topology_edges"`) {
+		t.Fatalf("expected topology omitted for plain --json: opts=%#v out=%s", seenOpts, out.String())
+	}
+
+	// --json --format json --show-topology includes topology_edges.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"--json", "--format", "json", "--show-topology", "/data"}, &out, &errBuf, stub); code != 0 {
+		t.Fatalf("--json --format json exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !seenOpts.IncludeTopology || !strings.Contains(out.String(), `"topology_edges"`) {
+		t.Fatalf("expected topology_edges with --show-topology: out=%s", out.String())
+	}
+
+	// Conflicting --json and --format tree / svg exits 2.
+	for _, conflictFmt := range []string{"tree", "svg"} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"--json", "--format", conflictFmt, "/data"}, &out, &errBuf, stub); code != 2 {
+			t.Fatalf("expected exit 2 for conflicting --json/--format %s, got %d", conflictFmt, code)
+		}
+	}
+
+	// Unsupported format exits 2 with supported hint.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"--format", "yaml", "/data"}, &out, &errBuf, stub); code != 2 || !strings.Contains(errBuf.String(), "supported formats") {
+		t.Fatalf("format yaml: got code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// --output writes SVG to file and keeps stdout empty.
+	out.Reset()
+	errBuf.Reset()
+	outFile := filepath.Join(t.TempDir(), "graph.svg")
+	if code := run([]string{"--format", "svg", "--output", outFile, "/data"}, &out, &errBuf, stub); code != 0 {
+		t.Fatalf("--output exit=%d stderr=%s", code, errBuf.String())
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected empty stdout when --output is set, got %q", out.String())
+	}
+	written, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(written), "<svg ") {
+		t.Fatalf("expected svg written to %s, got %q", outFile, string(written))
 	}
 }

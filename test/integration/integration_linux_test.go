@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/Meli0dass/fsfootprint/internal/filesystem/getfsmap"
 	"github.com/Meli0dass/fsfootprint/internal/mapper"
 	"github.com/Meli0dass/fsfootprint/internal/model"
+	"github.com/Meli0dass/fsfootprint/internal/render"
 	"github.com/Meli0dass/fsfootprint/internal/topology"
 )
 
@@ -53,6 +56,69 @@ func assertAccountingFields(t *testing.T, res model.AnalysisResult) {
 	for _, d := range res.Devices {
 		if d.RawUsedBytes == 0 {
 			t.Fatalf("expected positive RawUsedBytes on %s: %#v", d.Device, d)
+		}
+	}
+}
+
+func assertTopologyEdges(t *testing.T, res model.AnalysisResult) {
+	t.Helper()
+	if len(res.Topology) == 0 {
+		t.Fatalf("expected non-empty Topology in %#v", res)
+	}
+	devByID := make(map[model.DeviceID]model.BlockDevice, len(res.Topology))
+	for _, d := range res.Topology {
+		devByID[d.ID] = d
+	}
+	inRaw := make(map[model.DeviceID]uint64)
+	inUsed := make(map[model.DeviceID]uint64)
+	inCount := make(map[model.DeviceID]int)
+	for _, e := range res.TopologyEdges {
+		if _, ok := devByID[e.From]; !ok {
+			t.Fatalf("edge %s->%s source missing from Topology", e.From, e.To)
+		}
+		if _, ok := devByID[e.To]; !ok {
+			t.Fatalf("edge %s->%s target missing from Topology", e.From, e.To)
+		}
+		sumRoles := e.DataBytes + e.MetadataBytes + e.MirrorBytes + e.ParityBytes + e.UnknownBytes
+		if e.UsedBytes != sumRoles {
+			t.Fatalf("edge %s->%s UsedBytes=%d != sum of roles=%d", e.From, e.To, e.UsedBytes, sumRoles)
+		}
+		if res.AccountingMode == "unscaled" && e.UsedBytes != e.RawUsedBytes {
+			t.Fatalf("unscaled edge %s->%s UsedBytes=%d != RawUsedBytes=%d", e.From, e.To, e.UsedBytes, e.RawUsedBytes)
+		}
+		inRaw[e.To] += e.RawUsedBytes
+		inUsed[e.To] += e.UsedBytes
+		inCount[e.To]++
+	}
+	usageByID := make(map[model.DeviceID]model.DeviceUsage, len(res.Devices))
+	for _, u := range res.Devices {
+		for _, d := range res.Topology {
+			if (d.Path != "" && model.DeviceID(d.Path) == u.Device) || d.ID == u.Device {
+				usageByID[d.ID] = u
+				break
+			}
+		}
+	}
+	for id, d := range devByID {
+		if d.Type != model.DeviceRaw || id == res.Filesystem.Device {
+			continue
+		}
+		if inCount[id] == 0 {
+			continue
+		}
+		u := usageByID[id]
+		if inRaw[id] != u.RawUsedBytes {
+			t.Fatalf("leaf %s incoming RawUsedBytes=%d != DeviceUsage.RawUsedBytes=%d", d.Path, inRaw[id], u.RawUsedBytes)
+		}
+		diff := inUsed[id]
+		if diff > u.UsedBytes {
+			diff -= u.UsedBytes
+		} else {
+			diff = u.UsedBytes - diff
+		}
+		bound := uint64(5*len(res.Devices) + 5*inCount[id])
+		if diff > bound {
+			t.Fatalf("leaf %s scaled inflow=%d differs from UsedBytes=%d by %d > %d", d.Path, inUsed[id], u.UsedBytes, diff, bound)
 		}
 	}
 }
@@ -437,7 +503,7 @@ func TestIntegrationMDRAID1WithOracle(t *testing.T) {
 	mountFS(t, mdDev, mp)
 
 	magic := writePatternFile(t, filepath.Join(mp, "mirror.bin"), 2<<20, "RAID1")
-	res, err := analyzer.New().Analyze(context.Background(), mp)
+	res, err := analyzer.New().AnalyzeWithOptions(context.Background(), mp, analyzer.Options{IncludeTopology: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,6 +515,7 @@ func TestIntegrationMDRAID1WithOracle(t *testing.T) {
 		t.Fatalf("unexpected RAID1 redundancy summary: %#v", res)
 	}
 	assertAccountingFields(t, res)
+	assertTopologyEdges(t, res)
 	verifyOracleMagic(t, mp, filepath.Join(mp, "mirror.bin"), magic, map[string]string{l0: img0, l1: img1}, 2)
 }
 
@@ -528,7 +595,7 @@ func TestIntegrationDMLinearAndStackedOverRAID0WithOracle(t *testing.T) {
 	mp2 := filepath.Join(dir, "mp-dm-r0")
 	mountFS(t, dmDev2, mp2)
 	magic2 := writePatternFile(t, filepath.Join(mp2, "stacked.bin"), 4<<20, "DMOVERRAID0")
-	res2, err := analyzer.New().Analyze(context.Background(), mp2)
+	res2, err := analyzer.New().AnalyzeWithOptions(context.Background(), mp2, analyzer.Options{IncludeTopology: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,5 +605,122 @@ func TestIntegrationDMLinearAndStackedOverRAID0WithOracle(t *testing.T) {
 	}
 	assertAccountingFields(t, res1)
 	assertAccountingFields(t, res2)
+	assertTopologyEdges(t, res2)
 	verifyOracleMagic(t, mp2, filepath.Join(mp2, "stacked.bin"), magic2, map[string]string{lR0: imgR0, lR1: imgR1}, 1)
+}
+
+func TestIntegrationMixedDMOverRAID1AndRawWithIdlePV(t *testing.T) {
+	requireRootAndTools(t, "losetup", "mdadm", "dmsetup", "blockdev", "mkfs.ext4", "mount", "umount")
+	dir := t.TempDir()
+
+	img0, l0 := createSparseLoop(t, dir, "mix-r1-a.img", 64<<20)
+	img1, l1 := createSparseLoop(t, dir, "mix-r1-b.img", 64<<20)
+	img2, l2 := createSparseLoop(t, dir, "mix-raw.img", 64<<20)
+	_, l3 := createSparseLoop(t, dir, "mix-idle.img", 64<<20)
+
+	mdDev := createMD(t, "raid1", 0, "", l0, l1)
+	mdSectors, err := strconv.ParseUint(runCmd(t, "blockdev", "--getsz", mdDev), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2Sectors, err := strconv.ParseUint(runCmd(t, "blockdev", "--getsz", l2), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l3Sectors, err := strconv.ParseUint(runCmd(t, "blockdev", "--getsz", l3), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dmName := fmt.Sprintf("fsfp-mix-%d", os.Getpid())
+	table := fmt.Sprintf(
+		"0 %d linear %s 0\n%d %d linear %s 0\n%d %d linear %s 0\n",
+		mdSectors, mdDev,
+		mdSectors, l2Sectors, l2,
+		mdSectors+l2Sectors, l3Sectors, l3,
+	)
+	dmDev := createDM(t, dmName, table)
+
+	// Format ext4 strictly across mdDev + 32 MiB of l2 so l3 lies beyond filesystem end (guaranteed 0 B).
+	ext4Blocks := (mdSectors + (32<<20)/512) / 8
+	runCmd(t, "mkfs.ext4", "-q", "-F", "-b", "4096", dmDev, strconv.FormatUint(ext4Blocks, 10))
+	mp := filepath.Join(dir, "mp-mix")
+	mountFS(t, dmDev, mp)
+
+	probePath := filepath.Join(mp, "mix.bin")
+	magic := writePatternFile(t, probePath, 2<<20, "MIXED")
+
+	res, err := analyzer.New().AnalyzeWithOptions(context.Background(), mp, analyzer.Options{IncludeTopology: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dfUsed := statfsUsedBytes(t, mp)
+	if (res.Accuracy != "full" && res.Accuracy != "best-effort") || res.FilesystemUsedBytes != dfUsed || res.PhysicalTotalBytes != dfUsed+res.RedundancyBytes || sumDeviceUsed(res.Devices) != res.PhysicalTotalBytes {
+		t.Fatalf("unexpected mixed stack summary (df=%d): %#v", dfUsed, res)
+	}
+	assertAccountingFields(t, res)
+	assertTopologyEdges(t, res)
+
+	pathToID := make(map[string]model.DeviceID, len(res.Topology))
+	for _, d := range res.Topology {
+		if d.Path != "" {
+			pathToID[d.Path] = d.ID
+		}
+	}
+	l1ID := pathToID[l1]
+	l3ID := pathToID[l3]
+	if l1ID == "" || l3ID == "" {
+		t.Fatalf("expected backing devices in Topology (%v): %#v", pathToID, res.Topology)
+	}
+
+	var sawIdleEdge, sawMirrorEdge bool
+	for _, e := range res.TopologyEdges {
+		if e.To == l3ID {
+			sawIdleEdge = true
+			if e.UsedBytes != 0 || e.RawUsedBytes != 0 {
+				t.Fatalf("expected 0 B on idle tail edge -> %s, got %#v", l3, e)
+			}
+		}
+		if e.To == l1ID && e.MirrorBytes > 0 {
+			sawMirrorEdge = true
+		}
+	}
+	if !sawIdleEdge {
+		t.Fatalf("missing 0 B edge for idle PV %s (%s) in %#v", l3, l3ID, res.TopologyEdges)
+	}
+	if !sawMirrorEdge {
+		t.Fatalf("expected mirror bytes on RAID1 member %s (%s) in %#v", l1, l1ID, res.TopologyEdges)
+	}
+
+	fsPhysOff := firstFilePhysicalOffset(t, probePath)
+	wantCopies := 2
+	if fsPhysOff >= mdSectors*512 {
+		wantCopies = 1
+	}
+	verifyOracleMagic(t, mp, probePath, magic, map[string]string{l0: img0, l1: img1, l2: img2}, wantCopies)
+
+	var treeBuf, mmdBuf, svgBuf bytes.Buffer
+	if err := render.Tree(&treeBuf, res, render.TreeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(treeBuf.String(), "0 B (unallocated, 0.0% of phys)") {
+		t.Fatalf("expected idle PV line in live Tree output:\n%s", treeBuf.String())
+	}
+	if err := render.Mermaid(&mmdBuf, res, render.MermaidOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(mmdBuf.String(), "flowchart LR") || !strings.Contains(mmdBuf.String(), "-.->") {
+		t.Fatalf("expected flowchart LR and dashed idle edge in live Mermaid output:\n%s", mmdBuf.String())
+	}
+	if err := render.SVG(&svgBuf, res, render.SVGOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var svgDoc any
+	if err := xml.Unmarshal(svgBuf.Bytes(), &svgDoc); err != nil {
+		t.Fatalf("invalid live SVG XML: %v\n%s", err, svgBuf.String())
+	}
+	svgStr := svgBuf.String()
+	if !strings.Contains(svgStr, "<svg") || !strings.Contains(svgStr, "unallocated") || !strings.Contains(svgStr, "stroke-dasharray") {
+		t.Fatalf("expected idle PV markers in live SVG output:\n%s", svgStr)
+	}
 }

@@ -13,11 +13,19 @@ import (
 	"github.com/Meli0dass/fsfootprint/internal/topology"
 )
 
+// EdgeObserver receives each directed parent->child mapping hop with its
+// physical byte length and propagated role during recursive resolution.
+type EdgeObserver func(from, to model.DeviceID, lengthBytes uint64, role model.PhysicalRole)
+
 type Resolver struct {
 	MaxDepth int
 }
 
 func (r Resolver) Resolve(ctx context.Context, topo *topology.Topology, req model.MapRequest) ([]model.MappedExtent, error) {
+	return r.ResolveWithObserver(ctx, topo, req, nil)
+}
+
+func (r Resolver) ResolveWithObserver(ctx context.Context, topo *topology.Topology, req model.MapRequest, observe EdgeObserver) ([]model.MappedExtent, error) {
 	if topo == nil {
 		return nil, fmt.Errorf("nil block topology")
 	}
@@ -25,10 +33,10 @@ func (r Resolver) Resolve(ctx context.Context, topo *topology.Topology, req mode
 	if maxDepth == 0 {
 		maxDepth = 32
 	}
-	return r.resolve(ctx, topo, req, 0, map[model.DeviceID]bool{}, maxDepth)
+	return r.resolve(ctx, topo, req, 0, map[model.DeviceID]bool{}, maxDepth, observe)
 }
 
-func (r Resolver) resolve(ctx context.Context, topo *topology.Topology, req model.MapRequest, depth int, stack map[model.DeviceID]bool, maxDepth int) ([]model.MappedExtent, error) {
+func (r Resolver) resolve(ctx context.Context, topo *topology.Topology, req model.MapRequest, depth int, stack map[model.DeviceID]bool, maxDepth int, observe EdgeObserver) ([]model.MappedExtent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -87,7 +95,10 @@ func (r Resolver) resolve(ctx context.Context, topo *topology.Topology, req mode
 		if req.Role == model.RoleMirror || req.Role == model.RoleParity {
 			role = req.Role
 		}
-		resolved, err := r.resolve(ctx, topo, model.MapRequest{Device: child.Device, OffsetBytes: child.OffsetBytes, LengthBytes: child.LengthBytes, Role: role}, depth+1, stack, maxDepth)
+		if observe != nil && child.LengthBytes > 0 {
+			observe(req.Device, child.Device, child.LengthBytes, role)
+		}
+		resolved, err := r.resolve(ctx, topo, model.MapRequest{Device: child.Device, OffsetBytes: child.OffsetBytes, LengthBytes: child.LengthBytes, Role: role}, depth+1, stack, maxDepth, observe)
 		if err != nil {
 			return nil, err
 		}

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -13,41 +14,117 @@ import (
 
 	"github.com/Meli0dass/fsfootprint/internal/analyzer"
 	"github.com/Meli0dass/fsfootprint/internal/model"
+	"github.com/Meli0dass/fsfootprint/internal/render"
 	"github.com/Meli0dass/fsfootprint/internal/version"
 )
 
+const usageLine = "Usage: fsfootprint [--format table|tree|json|mermaid|svg] [--output <path>] [--json] [--bytes] [--show-topology] [--show-extents] [-v] [--version] <mountpoint|block-device>"
+
+type analyzeFunc func(context.Context, string, analyzer.Options) (model.AnalysisResult, error)
+
 func main() {
-	jsonOutput := flag.Bool("json", false, "output result as JSON")
-	rawBytes := flag.Bool("bytes", false, "print raw byte counts instead of human-readable units (text mode only)")
-	showExtents := flag.Bool("show-extents", false, "include scanned filesystem extents")
-	showTopology := flag.Bool("show-topology", false, "include discovered block device topology")
-	verbose := flag.Bool("v", false, "verbose output (include pre-alignment RAW_USED column and device IDs)")
-	showVersion := flag.Bool("version", false, "print version information and exit")
-	flag.Parse()
+	code := run(os.Args[1:], os.Stdout, os.Stderr, func(ctx context.Context, target string, opts analyzer.Options) (model.AnalysisResult, error) {
+		return analyzer.New().AnalyzeWithOptions(ctx, target, opts)
+	})
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer, analyzeFn analyzeFunc) int {
+	fs := flag.NewFlagSet("fsfootprint", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	format := fs.String("format", "table", "output format: table, tree, json, mermaid, svg")
+	jsonOutput := fs.Bool("json", false, "output result as JSON (alias for --format json)")
+	outputPath := fs.String("output", "", "write output to file path instead of stdout")
+	rawBytes := fs.Bool("bytes", false, "print raw byte counts instead of human-readable units (non-JSON modes)")
+	showExtents := fs.Bool("show-extents", false, "include scanned filesystem extents")
+	showTopology := fs.Bool("show-topology", false, "include discovered block device topology")
+	verbose := fs.Bool("v", false, "verbose output (include pre-alignment RAW_USED/raw bytes and device IDs)")
+	showVersion := fs.Bool("version", false, "print version information and exit")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, usageLine)
+		fs.PrintDefaults()
+	}
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 	if *showVersion {
-		fmt.Println(version.String())
-		return
+		fmt.Fprintln(stdout, version.String())
+		return 0
 	}
-	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "Usage: fsfootprint [--json] [--bytes] [--show-topology] [--show-extents] [-v] [--version] <mountpoint|block-device>")
-		os.Exit(2)
+
+	var formatExplicit bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "format" {
+			formatExplicit = true
+		}
+	})
+	formatVal := strings.ToLower(strings.TrimSpace(*format))
+	if *jsonOutput {
+		if formatExplicit && formatVal != "json" {
+			fmt.Fprintf(stderr, "conflicting flags: --json cannot be combined with --format %s\n", *format)
+			return 2
+		}
+		formatVal = "json"
 	}
-	target := flag.Arg(0)
-	result, err := analyzer.New().AnalyzeWithOptions(context.Background(), target, analyzer.Options{
+	switch formatVal {
+	case "table", "tree", "json", "mermaid", "svg":
+	default:
+		fmt.Fprintf(stderr, "invalid --format %q: supported formats are table, tree, json, mermaid, svg\n", *format)
+		return 2
+	}
+
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, usageLine)
+		return 2
+	}
+	target := fs.Arg(0)
+	includeTopology := *showTopology || formatVal == "tree" || formatVal == "mermaid" || formatVal == "svg"
+	result, err := analyzeFn(context.Background(), target, analyzer.Options{
 		IncludeExtents:  *showExtents,
-		IncludeTopology: *showTopology,
+		IncludeTopology: includeTopology,
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, formatAnalyzeError(err))
-		os.Exit(1)
+		fmt.Fprintln(stderr, formatAnalyzeError(err))
+		return 1
 	}
-	if *jsonOutput {
-		enc := json.NewEncoder(os.Stdout)
+
+	var buf bytes.Buffer
+	var renderErr error
+	switch formatVal {
+	case "json":
+		enc := json.NewEncoder(&buf)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(result)
-		return
+		renderErr = enc.Encode(result)
+	case "tree":
+		renderErr = render.Tree(&buf, result, render.TreeOptions{RawBytes: *rawBytes, Verbose: *verbose})
+	case "mermaid":
+		renderErr = render.Mermaid(&buf, result, render.MermaidOptions{RawBytes: *rawBytes, Verbose: *verbose})
+	case "svg":
+		renderErr = render.SVG(&buf, result, render.SVGOptions{RawBytes: *rawBytes, Verbose: *verbose})
+	default:
+		renderText(&buf, result, *showTopology, *showExtents, *verbose, *rawBytes)
 	}
-	renderText(os.Stdout, result, *showTopology, *showExtents, *verbose, *rawBytes)
+	if renderErr != nil {
+		fmt.Fprintf(stderr, "render %s output: %v\n", formatVal, renderErr)
+		return 1
+	}
+
+	if *outputPath != "" {
+		if err := os.WriteFile(*outputPath, buf.Bytes(), 0o644); err != nil {
+			fmt.Fprintf(stderr, "write output %s: %v\n", *outputPath, err)
+			return 1
+		}
+		return 0
+	}
+	if _, err := buf.WriteTo(stdout); err != nil {
+		fmt.Fprintf(stderr, "write output: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func formatAnalyzeError(err error) string {
@@ -64,65 +141,15 @@ func formatAnalyzeError(err error) string {
 }
 
 func formatBytes(n uint64, rawBytes bool) string {
-	if rawBytes || n < 1024 {
-		return fmt.Sprintf("%d B", n)
-	}
-	units := []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
-	val := float64(n)
-	for _, u := range units {
-		val /= 1024.0
-		if val < 1024.0 || u == "EiB" {
-			return fmt.Sprintf("%.2f %s", val, u)
-		}
-	}
-	return fmt.Sprintf("%d B", n)
+	return render.FormatBytes(n, rawBytes)
 }
 
 func accountingSummary(result model.AnalysisResult) string {
-	mode := result.AccountingMode
-	if mode == "" {
-		if result.FilesystemUsedBytes == result.ScannedAllocatedBytes {
-			mode = "unscaled"
-		} else {
-			mode = "df-scaled"
-		}
-	}
-	if mode == "df-scaled" && result.ScannedAllocatedBytes > 0 {
-		approx := float64(result.FilesystemUsedBytes) / float64(result.ScannedAllocatedBytes)
-		return fmt.Sprintf("accounting: df-scaled, ~%.2fx", approx)
-	}
-	return "accounting: " + mode
+	return render.AccountingSummary(result)
 }
 
 func renderText(w io.Writer, result model.AnalysisResult, showTopology, showExtents, verbose, rawBytes bool) {
-	if verbose {
-		fmt.Fprintf(w, "Mountpoint:        %s (%s on %s, device=%s)\n",
-			result.Mountpoint, result.Filesystem.Type, result.Filesystem.Source, result.Filesystem.Device)
-	} else {
-		fmt.Fprintf(w, "Mountpoint:        %s (%s on %s)\n",
-			result.Mountpoint, result.Filesystem.Type, result.Filesystem.Source)
-	}
-	fmt.Fprintf(w, "Filesystem used:   %s (df -B1)\n", formatBytes(result.FilesystemUsedBytes, rawBytes))
-	fmt.Fprintf(w, "Scanned allocated: %s (%s)\n", formatBytes(result.ScannedAllocatedBytes, rawBytes), accountingSummary(result))
-
-	var totalMirror, totalParity uint64
-	for _, d := range result.Devices {
-		totalMirror += d.MirrorBytes
-		totalParity += d.ParityBytes
-	}
-	if totalParity > 0 {
-		fmt.Fprintf(w, "Physical total:    %s (primary: %s, mirror: %s, parity: %s)\n",
-			formatBytes(result.PhysicalTotalBytes, rawBytes),
-			formatBytes(result.PhysicalDataBytes, rawBytes),
-			formatBytes(totalMirror, rawBytes),
-			formatBytes(totalParity, rawBytes))
-	} else {
-		fmt.Fprintf(w, "Physical total:    %s (primary: %s, mirror: %s)\n",
-			formatBytes(result.PhysicalTotalBytes, rawBytes),
-			formatBytes(result.PhysicalDataBytes, rawBytes),
-			formatBytes(totalMirror, rawBytes))
-	}
-	fmt.Fprintf(w, "Accuracy:          %s\n", result.Accuracy)
+	_ = render.WriteSummaryHeader(w, result, verbose, rawBytes)
 
 	if showTopology {
 		fmt.Fprintln(w, "\nBlock topology:")

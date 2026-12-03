@@ -59,6 +59,12 @@ func (a Analyzer) AnalyzeWithOptions(ctx context.Context, target string, options
 		return model.AnalysisResult{}, err
 	}
 	acc := aggregate.NewAccumulator()
+	var edgeAcc *aggregate.EdgeAccumulator
+	var observe mapper.EdgeObserver
+	if options.IncludeTopology {
+		edgeAcc = aggregate.NewEdgeAccumulator()
+		observe = edgeAcc.Add
+	}
 	var scannedLogical uint64
 	for i := range extents {
 		extent := &extents[i]
@@ -67,10 +73,10 @@ func (a Analyzer) AnalyzeWithOptions(ctx context.Context, target string, options
 			return model.AnalysisResult{}, fmt.Errorf("logical extent total overflows")
 		}
 		scannedLogical += extent.LengthBytes
-		mapped, err := a.Resolver.Resolve(ctx, topo, model.MapRequest{
+		mapped, err := a.Resolver.ResolveWithObserver(ctx, topo, model.MapRequest{
 			Device: mount.Device, OffsetBytes: extent.OffsetBytes,
 			LengthBytes: extent.LengthBytes, Role: roleFor(extent.Kind),
-		})
+		}, observe)
 		if err != nil {
 			return model.AnalysisResult{}, err
 		}
@@ -158,6 +164,8 @@ func (a Analyzer) AnalyzeWithOptions(ctx context.Context, target string, options
 	}
 	if options.IncludeTopology {
 		result.Topology = topoList
+		edgeAcc.EnsureTopology(after)
+		result.TopologyEdges = alignEdges(edgeAcc.Result(), scannedLogical, filesystemUsed)
 	}
 	if options.IncludeExtents {
 		result.SourceExtents = extents
